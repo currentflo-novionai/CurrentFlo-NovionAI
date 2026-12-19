@@ -26,6 +26,7 @@ import { liveCode19, chatTurn, resolveModel, fallbackChain, isQuotaError, defaul
 import { BUILTINS, runBuiltin } from "./builtins.js";
 import { effortFor30, thinkFor30, effortNote30, bigFor30, keepDraft30, slimRecord30, thinkOut30, reviewFor30, dedupeCode30, PAID30 } from "./effort.js";
 import { TODO_DEF32, normTodos32, todoResult32, todoNudge32, FILE_TOOLS32, snapshot32, notesBlock32 } from "./claude32.js";
+import { planSteps35, APPROVED_NOTE35 } from "./claude35.js";
 import { takeSteers33, steerMsg33, PLAN_KEEP33, PLAN_DEF33, PLAN_NOTE33, normPlan33 } from "./claude33.js";
 import { WEB34, webAsk34, webChat34, isBuild34, projectMap34, staleBuild34 } from "./real34.js";
 import { NQL_SPEC } from "./nql.js";
@@ -579,6 +580,9 @@ export async function runClaude(env, user, b, out) {
   let system = await buildSystem(env, user, settings, conv, info, target, userAsk, b);
   if (devDefs.length) system += "\n\n" + DEVICE_PROMPT;
   if (plan33) system += "\n\n" + PLAN_NOTE33;
+  // v35 (1.2.0): the plan the user is answering becomes the task list, so the build follows the approved steps.
+  const seed35 = !plan33 && !cont && !b.voice_call && route.has("todo_write") ? planSteps35(([...past].reverse().find((m) => m.role === "assistant") || {}).content) : [];
+  if (seed35.length) system += "\n\n" + APPROVED_NOTE35;
   if (studio) {
     if (studio.kind === "ensemble" && !cont && !fast && !(studio.auto && String(userAsk || "").trim().length < 12 && !/[?]/.test(String(userAsk || "")))) { try { state.ensNotes = await studioDeliberate(env, user, studio, await studioHistory(env, conv.id), out); if (state.ensNotes) learnFromEnsemble(env, user, userAsk, state.ensNotes).catch(() => {}); } catch (e) { state.ensNotes = null; } }
     system += studioSystem(studio, studio.kind === "ensemble" ? state.ensNotes : "");
@@ -726,6 +730,7 @@ export async function runClaude(env, user, b, out) {
   }
   const toolsAtStart = record.tools.length;
   const emit = (ev) => out.send(ev);
+  if (seed35.length && !record.todos) { record.todos = seed35.map((s35, i35) => ({ content: s35.slice(0, 140), status: i35 === 0 ? "in_progress" : "pending" })); await out.send({ type: "todos", todos: record.todos, id: "plan35" }); }
   // v33: messages the user sent while this reply works are read at the next step.
   const steerIn33 = async () => {
     const st33 = conv && conv.id ? await takeSteers33(env, conv.id, user.id).catch(() => []) : [];
@@ -1138,7 +1143,8 @@ export async function runClaude(env, user, b, out) {
       }
 
       // v16: short "let me..." narration before more tool calls is not kept in the reply (the first line and the final answer are).
-      if (before16.trim() && record.text !== before16 && String(turn.text || "").trim().length < 400) { record.text = before16; await out.send({ type: "text_replace", text: record.text }); }
+      // v35 (1.2.0): once the review has started, anything written before more tool calls is interim however long it is, so the reply ends with one summary.
+      if (record.text !== before16 && ((before16.trim() && String(turn.text || "").trim().length < 400) || (state.rev30 || 0) > 0)) { record.text = before16; await out.send({ type: "text_replace", text: record.text }); }
       messages.push({ role: "assistant", content: turn.text || "", tool_calls: turn.calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.args) } })), _anthropic: turn.raw || null });
       // Run every requested tool at the same time; results go back in the order they were asked for.
       for (const c of turn.calls) { normalizeCall(c); await out.send({ type: "tool_start", id: c.id, name: c.name, label: c.label, kind: c.kind, input: c.args }); }
