@@ -9,3 +9,4 @@ out/
 worker/src/client/app.txt
 # Local deploy staging
 /.stage/
+worker/test/out/
