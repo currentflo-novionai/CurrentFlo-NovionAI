@@ -1,0 +1,41 @@
+# Deploys novion-app from main. Started by hand (Actions > Deploy > Run workflow).
+# It refuses to deploy when the live Worker was changed outside this repo since the last deploy,
+# so nobody's live change is overwritten: pull it in first (node tools/live.mjs pull), commit, then run this again.
+#
+# Needs two repository secrets: CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN
+# (a token with Workers Scripts: Edit for the account; create it in the Cloudflare dashboard under API Tokens).
+name: Deploy
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: deploy-novion-app
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run check
+      - run: npm test
+      - name: Stop if live changed outside the repo
+        run: node tools/live.mjs status
+      - name: Deploy
+        run: npm run deploy:push -w worker
+      - name: Record what is live now
+        run: |
+          node tools/live.mjs lock
+          git config user.name "novion-deploy"
+          git config user.email "deploy@users.noreply.github.com"
+          git add worker/live.lock.json
+          git diff --cached --quiet || git commit -m "Record the live state after deploy"
+          git push

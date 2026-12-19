@@ -48,7 +48,7 @@ async function fetchLive() {
 
 const repoPrints = () => { const out = {}; for (const f of walk(SRC).sort()) out[f.slice(SRC.length + 1)] = fp(readFileSync(f, "utf8")); return out; };
 const readLock = () => (existsSync(LOCK) ? JSON.parse(readFileSync(LOCK, "utf8")).files : {});
-const writeLock = (files) => writeFileSync(LOCK, JSON.stringify({ worker: WORKER, files }, null, 1) + "\n");
+const writeLock = (files) => { const sorted = {}; for (const k of Object.keys(files).sort()) sorted[k] = files[k]; writeFileSync(LOCK, JSON.stringify({ worker: WORKER, files: sorted }, null, 1) + "\n"); };
 const diff = (a, b) => {
   const names = Array.from(new Set(Object.keys(a).concat(Object.keys(b)))).sort(), out = [];
   for (const n of names) { if (a[n] === b[n]) continue; out.push(!(n in a) ? "added   " + n : !(n in b) ? "removed " + n : "changed " + n); }
