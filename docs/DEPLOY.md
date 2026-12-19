@@ -41,3 +41,17 @@ node tools/live.mjs pull   --from-file /path/to/saved-worker-code.txt
 The Worker has always been uploaded as separate modules. `wrangler.jsonc` keeps that layout (`no_bundle`), and
 `npm run deploy:dry -w worker` lists the 76 files it would upload. Compare that list with `worker/live.lock.json`
 before the first real deploy.
+
+## The preview: next.novionai.currentflo.com
+
+Every push to a branch other than `main` runs the tests and deploys that branch to the preview Worker
+`novion-app-next` (the `next` environment in `worker/wrangler.jsonc`). The preview has its own empty database
+(`novion-next`), its own random secrets, no crons and no background workflow, so testing never touches real users
+or real data. Try a change there, then merge to `main` and run the production Deploy.
+
+## Deploying without wrangler (patch sets)
+
+A session that reaches Cloudflare only through a connector can't upload the whole Worker. It sends a patch set
+instead: `node tools/patchset.mjs --from-file <saved live code>` writes the few replacements that turn the live
+Worker into this repo's build. The deploy side checks every file's fingerprint before and after applying it, so a
+patch set never lands on a Worker that changed in the meantime.
