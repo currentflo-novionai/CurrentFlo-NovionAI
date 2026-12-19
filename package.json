@@ -1,0 +1,24 @@
+{
+  "name": "novion",
+  "private": true,
+  "version": "1.2.0",
+  "description": "Novion App: the server and browser client (Cloudflare Worker novion-app).",
+  "license": "UNLICENSED",
+  "author": "CurrentFlo",
+  "workspaces": [
+    "worker"
+  ],
+  "scripts": {
+    "build": "npm run build -w worker",
+    "test": "npm test -w worker",
+    "test:browser": "npm run test:browser -w worker",
+    "check": "npm run check -w worker",
+    "live:status": "node tools/live.mjs status",
+    "live:pull": "node tools/live.mjs pull",
+    "live:lock": "node tools/live.mjs lock",
+    "deploy": "npm run build && npm run check && node tools/live.mjs status && npm run deploy:push -w worker && node tools/live.mjs lock"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}

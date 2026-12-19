@@ -1,0 +1,38 @@
+// novion-app: app.novionai.currentflo.com (and the Arcade at arcade.novion.currentflo.com).
+// The Worker is uploaded as separate modules (no bundling), the same layout the live Worker has.
+// Secrets (HUB_LINK_SECRET, MESH_BRIDGE_KEY, STUDY_KEY, VAULT_KEY) and OWNER_ID are kept on Cloudflare, never in this file.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "novion-app",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-19",
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "base_dir": "src",
+  "rules": [
+    { "type": "ESModule", "globs": ["**/*.js"], "fallthrough": false },
+    { "type": "Text", "globs": ["**/*.txt", "**/*.html", "**/*.css"], "fallthrough": false }
+  ],
+  "keep_vars": true,
+  "workers_dev": false,
+  "routes": [
+    { "pattern": "app.novionai.currentflo.com", "custom_domain": true },
+    { "pattern": "arcade.novion.currentflo.com", "custom_domain": true }
+  ],
+  "placement": { "region": "aws:us-east-1" },
+  "triggers": { "crons": ["* * * * *"] },
+  "vars": { "DEFAULT_TZ": "America/Los_Angeles" },
+  "ai": { "binding": "AI" },
+  "browser": { "binding": "BROWSER" },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "novion-app", "database_id": "44c4a627-9abf-4355-a678-f8cc3a65500d" },
+    { "binding": "BRAIN", "database_name": "currentflo-brain", "database_id": "c7ceeb17-50a2-4172-9524-e4ac11738fe0" },
+    { "binding": "HUB_DB", "database_name": "novion-console", "database_id": "4caa8f96-5500-4d4e-82e4-2502532e3f8e" }
+  ],
+  "durable_objects": { "bindings": [{ "name": "DEVICE_HUB", "class_name": "DeviceHub" }] },
+  // The live Worker is already at migration tag v1-devices, so wrangler sends no migration; keep this tag as the last one.
+  "migrations": [{ "tag": "v1-devices", "new_sqlite_classes": ["DeviceHub"] }],
+  "workflows": [{ "name": "novion-agent", "binding": "AGENT_WF", "class_name": "AgentWorkflow" }],
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["help@novionai.currentflo.com"] }],
+  "vectorize": [{ "binding": "LIB", "index_name": "novion-library" }]
+}

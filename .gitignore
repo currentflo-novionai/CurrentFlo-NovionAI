@@ -1,0 +1,11 @@
+node_modules/
+dist/
+out/
+.wrangler/
+.dev.vars
+*.log
+.DS_Store
+# Built from worker/client/*.js by `npm run build`
+worker/src/client/app.txt
+# Local deploy staging
+/.stage/

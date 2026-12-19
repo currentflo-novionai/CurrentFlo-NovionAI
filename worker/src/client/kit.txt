@@ -1,0 +1,211 @@
+// Novion kit (v21): the backend every Novion-built app gets. Two plain functions, shipped as source text.
+// novionKit21 runs inside the app's sandboxed frame and gives it window.novion (saved data, private forms, leaderboards, live rooms, AI).
+// novionHost21 runs on the public page around that frame: it holds the visitor's key and talks to the server. The app never sees either.
+function novionKit21(ID, CFG) {
+  CFG = CFG || {};
+  var LIVE = !!CFG.live, TOP = window.parent === window, seq = 0, wait = {}, watchers = [], rooms = {}, KEY = "__novion_kit", mem = null;
+  function E(m) { return new Error(m); }
+  function call(op, a, ms) {
+    return new Promise(function (res, rej) {
+      var rid = "k" + (++seq) + "_" + Date.now(); wait[rid] = [res, rej];
+      try { parent.postMessage({ type: "novion-kit", rid: rid, op: op, a: a }, "*"); } catch (x) { delete wait[rid]; rej(E("This only accepts plain data (text, numbers, lists and objects).")); return; }
+      setTimeout(function () { if (wait[rid]) { delete wait[rid]; rej(E("No answer from the server. Check your connection and try again.")); } }, ms || 20000);
+    });
+  }
+  window.addEventListener("message", function (e) {
+    var d = e.data; if (TOP || e.source !== window.parent || !d) return;
+    if (d.type === "novion-kit-res" && wait[d.rid]) { var q = wait[d.rid]; delete wait[d.rid]; if (d.error) q[1](E(d.error)); else q[0](d.value); }
+    else if (d.type === "novion-ai-res" && wait[d.rid]) { var p = wait[d.rid]; delete wait[d.rid]; if (d.error) p[1](E(d.error)); else p[0](d.text); }
+    else if (d.type === "novion-kit-ev") event(d.ev || {});
+  });
+  // ---- saved data on this device only: used in previews, and in copies opened without Novion around them
+  function db() { if (mem) return mem; try { mem = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (x) {} if (!mem || !mem.l) mem = { l: {}, c: {} }; return mem; }
+  function keep() { try { localStorage.setItem(KEY, JSON.stringify(db())); } catch (x) {} }
+  function nm(s) { s = String(s == null ? "" : s).trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "_").slice(0, 40); if (!s) throw E("Give the list a name."); return s; }
+  function rows(n) { var L = db().l; return L[n] || (L[n] = []); }
+  function plain(o) { if (o == null || typeof o !== "object" || Array.isArray(o)) o = { value: o }; var r = JSON.parse(JSON.stringify(o)); ["id", "at", "mine"].forEach(function (k) { delete r[k]; }); return r; }
+  function out(r) { var o = {}; for (var k in r.d) o[k] = r.d[k]; o.id = r.id; o.at = r.at; o.mine = true; return o; }
+  function sorted(list, o) {
+    o = o || {}; var s = String(o.sort || "-at"), desc = s.charAt(0) === "-", f = desc ? s.slice(1) : s, w = o.where || null;
+    var a = list.map(out).filter(function (x) { for (var k in w) if (x[k] !== w[k]) return false; return true; });
+    a.sort(function (x, y) { var p = x[f], q = y[f]; if (p === q) return 0; if (p == null) return 1; if (q == null) return -1; return (p < q ? -1 : 1) * (desc ? -1 : 1); });
+    return a.slice(0, Math.max(1, Math.min(1000, Number(o.limit) || 200)));
+  }
+  var local = {
+    save: function (a) { var L = rows(a.list), r = a.once ? L[0] : null; if (r) r.d = a.item; else { r = { id: "p" + Date.now().toString(36) + (++seq), at: Date.now(), d: a.item }; L.push(r); if (L.length > 500) L.shift(); } return out(r); },
+    list: function (a) { return sorted(rows(a.list), a); },
+    update: function (a) { var r = rows(a.list).filter(function (x) { return x.id === a.id; })[0]; if (!r) throw E("That item is gone."); for (var k in a.item) r.d[k] = a.item[k]; return out(r); },
+    remove: function (a) { db().l[a.list] = rows(a.list).filter(function (x) { return x.id !== a.id; }); return true; },
+    submit: function (a) { rows("private_" + a.list).push({ id: "p" + Date.now(), at: Date.now(), d: a.item }); return { ok: true }; },
+    count: function (a) { var c = db().c; c[a.name] = (c[a.name] || 0) + a.add; return c[a.name]; },
+    tally: function (a) { var t = {}; rows(a.list).forEach(function (r) { var v = r.d[a.field]; if (v != null) t[v] = (t[v] || 0) + 1; }); return t; },
+    score: function (a) { var L = rows(a.list), r = L.filter(function (x) { return x.d.name === a.name; })[0]; if (!r) { r = { id: "p" + Date.now(), at: Date.now(), d: { name: a.name, score: a.score } }; L.push(r); } else if (a.low ? a.score < r.d.score : a.score > r.d.score) { r.d.score = a.score; r.at = Date.now(); } var best = r.d.score; return { best: best, rank: 1 + L.filter(function (x) { return a.low ? x.d.score < best : x.d.score > best; }).length }; },
+    top: function (a) { return sorted(rows(a.list), { sort: a.low ? "score" : "-score", limit: a.limit }).map(function (x, i) { x.rank = i + 1; return x; }); }
+  };
+  var WRITES = { save: 1, update: 1, remove: 1, score: 1 };
+  function ask(op, a) {
+    return Promise.resolve().then(function () { return LIVE ? call(op, a) : local[op](a); }).then(function (v) {
+      if (!LIVE && op !== "list" && op !== "tally" && op !== "top") keep();
+      if (WRITES[op]) changed(a.list);
+      return v;
+    });
+  }
+  function changed(list) { watchers.forEach(function (w) { if (w.list === list) { clearTimeout(w.t); w.t = setTimeout(w.run, LIVE ? 120 : 0); } }); }
+  function event(ev) {
+    if (ev.t === "change") return changed(ev.list);
+    if (ev.t === "online") { watchers.forEach(function (w) { w.run(); }); return; }
+    var R = rooms[ev.code]; if (!R) return;
+    if (ev.t === "state") { if (ev.by !== R.api.me) { merge(R.api.state, ev.patch); R.fire("onState", R.api.state); } }
+    else if (ev.t === "msg") R.fire("onMessage", ev.data, ev.by);
+    else if (ev.t === "players") { R.people(ev.players); }
+    else if (ev.t === "joined") { R.api.me = ev.me; R.api.state = ev.state || {}; R.people(ev.players); R.open(); R.fire("onState", R.api.state); }
+    else if (ev.t === "err") R.fire("onError", E(ev.error));
+  }
+  function merge(s, p) { for (var k in p) { if (p[k] === null) delete s[k]; else s[k] = p[k]; } }
+  function room(code, H) {
+    H = H || {}; if (typeof H === "function") H = { onState: H };
+    code = String(code == null || code === "" ? "main" : code).toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 24) || "MAIN";
+    if (rooms[code]) rooms[code].api.leave();
+    var pend = null, timer = 0, gone = false, open = !LIVE, seen = { n: 0 };
+    if (CFG.check) (window.__nvrooms = window.__nvrooms || []).push(seen); // Novion's own page check: a pretend friend joins, and it looks at whether anything is shared
+    function flush() { var q = pend; pend = null; timer = 0; if (q && !gone) call("room.set", { code: code, patch: q }).catch(function (e) { R.fire("onError", e); }); }
+    var api = { code: code, me: "you", state: {}, players: [], ready: null,
+      set: function (p) { if (gone || !p || typeof p !== "object") return; try { p = JSON.parse(JSON.stringify(p)); } catch (x) { return; } seen.n++; merge(api.state, p); if (LIVE) { pend = Object.assign(pend || {}, p); if (open && !timer) timer = setTimeout(flush, 50); } setTimeout(function () { R.fire("onState", api.state); }, 0); },
+      send: function (m) { if (gone) return; seen.n++; if (LIVE) call("room.send", { code: code, data: m }).catch(function (e) { R.fire("onError", e); }); },
+      leave: function () { if (gone) return; gone = true; delete rooms[code]; if (LIVE) call("room.leave", { code: code }).catch(function () {}); } };
+    var R = { api: api, open: function () { open = true; if (pend) { merge(api.state, pend); if (!timer) timer = setTimeout(flush, 0); } }, fire: function (n, a, b) { if (gone || typeof H[n] !== "function") return; H[n](a, b === undefined ? api : b); }, people: function (ps) { api.players = (ps || []).map(function (p) { return { id: p.id, name: p.name || "", me: p.id === api.me }; }); R.fire("onPlayers", api.players); } };
+    rooms[code] = R;
+    api.ready = LIVE ? call("room.join", { code: code, name: H.name ? String(H.name).slice(0, 24) : "" }).then(function (j) { event(Object.assign({ t: "joined", code: code }, j)); return api; }) : new Promise(function (res) { setTimeout(function () { R.people([{ id: "you", name: H.name || "" }]); R.fire("onState", api.state); res(api); if (CFG.check) setTimeout(function () { R.people([{ id: "you", name: H.name || "" }, { id: "friend", name: "Friend" }]); }, 250); }, 0); });
+    api.ready.catch(function (e) { R.fire("onError", e); });
+    return api;
+  }
+  function note(m) { try { var d = document.createElement("div"); d.textContent = m; d.style.cssText = "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:2147483647;max-width:86vw;padding:11px 16px;border-radius:12px;background:#0b1220;color:#e8f0ff;font:14px/1.4 system-ui,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.35);text-align:center"; document.body.appendChild(d); setTimeout(function () { d.remove(); }, 3800); } catch (x) {} }
+  function ai(p, o) {
+    o = o || {}; if (TOP && !LIVE) return new Promise(function () {});
+    var q = o.json ? (Array.isArray(p) ? p.concat([{ role: "user", content: "Reply with valid JSON only." }]) : String(p) + "\n\nReply with valid JSON only, no other text.") : p;
+    var r = LIVE ? call("ai", { prompt: q, json: !!o.json, max_tokens: o.max_tokens }, 90000) : new Promise(function (res, rej) { var rid = "r" + (++seq) + Date.now(); wait[rid] = [res, rej]; try { parent.postMessage({ type: "novion-ai-req", id: ID, rid: rid, prompt: q, max_tokens: o.max_tokens }, "*"); } catch (x) { delete wait[rid]; rej(x); } setTimeout(function () { if (wait[rid]) { delete wait[rid]; rej(E("The AI took too long. Try again.")); } }, 120000); });
+    return r.then(function (t) { if (!o.json) return t; if (t && typeof t === "object") return t; var s = String(t), i = s.search(/[\[{]/), j = Math.max(s.lastIndexOf("}"), s.lastIndexOf("]")); try { return JSON.parse(s.slice(i, j + 1)); } catch (x) { throw E("The AI's answer wasn't readable. Try again."); } });
+  }
+  // The app lives in a frame without an address of its own. Calls that assume one do nothing instead of breaking, and a copied "address" becomes the real one.
+  ["pushState", "replaceState"].forEach(function (n) { var f = history[n]; try { history[n] = function () { try { return f.apply(history, arguments); } catch (x) {} }; } catch (x) {} });
+  try { if (CFG.url && navigator.clipboard && navigator.clipboard.writeText) { var put = navigator.clipboard.writeText.bind(navigator.clipboard); navigator.clipboard.writeText = function (t) { return put(String(t).replace(/about:(srcdoc|blank)(\?[^\s#]*)?(#\S*)?/g, function (m, k, q) { return CFG.url + (q || ""); })); }; } } catch (x) {}
+  window.novion = {
+    published: LIVE, joined: String(CFG.joined || ""), url: String(CFG.url || ""),
+    save: function (l, item, o) { return Promise.resolve().then(function () { return ask("save", { list: nm(l), item: plain(item), once: !!(o && o.once), open: !!(o && o.open) }); }); },
+    list: function (l, o) { o = o || {}; return Promise.resolve().then(function () { return ask("list", { list: nm(l), sort: o.sort, limit: o.limit, where: o.where }); }); },
+    update: function (l, id, item) { return Promise.resolve().then(function () { return ask("update", { list: nm(l), id: String(id), item: plain(item) }); }); },
+    remove: function (l, id) { return Promise.resolve().then(function () { return ask("remove", { list: nm(l), id: String(id) }); }); },
+    submit: function (f, item) { return Promise.resolve().then(function () { return ask("submit", { list: nm(f), item: plain(item) }); }); },
+    count: function (n, add) { return Promise.resolve().then(function () { return ask("count", { name: nm(n), add: Number(add) || 0 }); }); },
+    tally: function (l, f) { return Promise.resolve().then(function () { return ask("tally", { list: nm(l), field: String(f) }); }); },
+    score: function (b, n, s, o) { return Promise.resolve().then(function () { s = Number(s); if (!isFinite(s)) throw E("The score has to be a number."); return ask("score", { list: nm(b), name: String(n || "Player").trim().slice(0, 20) || "Player", score: s, low: !!(o && o.low) }); }); },
+    top: function (b, n, o) { return Promise.resolve().then(function () { return ask("top", { list: nm(b), limit: Number(n) || 10, low: !!(o && o.low) }); }); },
+    watch: function (l, fn, o) {
+      o = o || {}; var name = nm(l), w = { list: name, t: 0, n: 0 }, dead = false;
+      w.run = function () { var my = ++w.n; ask("list", { list: name, sort: o.sort, limit: o.limit, where: o.where }).then(function (r) { if (!dead && my === w.n) fn(r); }, function (e) { if (!dead && o.onError) o.onError(e); }); };
+      watchers.push(w); if (LIVE) call("watch", { list: name }).catch(function () {}); w.run();
+      return function () { dead = true; watchers.splice(watchers.indexOf(w), 1); };
+    },
+    room: room,
+    invite: function (code, text) { if (!LIVE) { note("Publish this app to invite people."); return Promise.resolve({ url: "" }); } return call("invite", { code: String(code || ""), text: String(text || "").slice(0, 200) }); },
+    ai: ai, complete: ai
+  };
+  if (!window.claude) window.claude = window.novion;
+}
+// The page around a published app. FRAME is the app's iframe; nothing here trusts what the app sends beyond the list of operations below.
+function novionHost21(TOKEN, FRAME, EMBED) {
+  var V = "", ws = null, opening = null, tries = 0, joined = {}, wantLive = false, pend = {}, seq = 0, errs = 0;
+  try { V = localStorage.getItem("nv_visitor") || ""; } catch (e) {}
+  if (!/^[0-9a-f]{32}$/.test(V)) { V = newTab(); try { localStorage.setItem("nv_visitor", V); } catch (e) {} }
+  // One id per tab, so a player keeps their seat when the phone locks or the page reloads.
+  function newTab() { return Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(16)), function (b) { return ("0" + b.toString(16)).slice(-2); }).join(""); }
+  var TAB = ""; try { TAB = sessionStorage.getItem("nv_tab_" + TOKEN) || ""; } catch (e) {}
+  function keepTab() { try { sessionStorage.setItem("nv_tab_" + TOKEN, TAB); } catch (e) {} }
+  if (!/^[0-9a-f]{32}$/.test(TAB)) { TAB = newTab(); keepTab(); }
+  var DATA = { save: 1, list: 1, update: 1, remove: 1, submit: 1, count: 1, tally: 1, score: 1, top: 1, ai: 1 };
+  function post(op, a) {
+    return fetch("/p/" + TOKEN + "/kit", { method: "POST", credentials: "omit", headers: { "content-type": "application/json" }, body: JSON.stringify({ op: op, a: a || {}, v: V }) }).then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok || j.error) throw new Error(j.error || "Something went wrong. Try again."); return j.value; }); }, function () { throw new Error("You seem to be offline. Check your connection and try again."); });
+  }
+  function toApp(m) { if (FRAME.contentWindow) FRAME.contentWindow.postMessage(m, "*"); }
+  function ev(e) { toApp({ type: "novion-kit-ev", ev: e }); }
+  // Some office and school networks block live connections. Then the same messages go by ordinary requests, about once a second.
+  function slowSocket() {
+    var out = [], up = false, dead = false, busy = false, t = 0, s = { readyState: 0, send: function (m) { if (m !== "ping") out.push(m); if (up) soon(60); }, close: function () { dead = true; clearTimeout(t); } };
+    function soon(ms) { clearTimeout(t); t = setTimeout(go, ms); }
+    function end() { if (dead) return; s.close(); s.readyState = 3; s.onclose({ code: 0 }); }
+    function go() {
+      if (dead) return; if (busy) return soon(150); if (up && document.visibilityState !== "visible") return soon(1500);
+      var m = [], n = 0; while (out.length && m.length < 30 && n + out[0].length < 30000) { n += out[0].length; m.push(out.shift()); }
+      busy = true;
+      post("poll", { s: TAB, out: m }).then(function (r) { busy = false; if (dead) return; if (up && r.fresh) return end(); up = true; (r.msgs || []).forEach(function (x) { if (!dead) s.onmessage({ data: x }); }); soon(out.length ? 60 : Object.keys(joined).length ? 900 : 4000); }, function () { busy = false; end(); });
+    }
+    setTimeout(function () { if (dead) return; s.readyState = 1; s.onopen(); go(); }, 0);
+    return s;
+  }
+  var SLOW = false, EVER = false;
+  function connect() {
+    if (ws && ws.readyState === 1) return Promise.resolve(ws);
+    if (opening) return opening;
+    opening = new Promise(function (res, rej) {
+      function attach(s, slow) {
+        var ok = false, done = false, timer = slow ? 0 : setTimeout(function () { if (!ok) { miss(); try { s.close(); } catch (e) {} } }, 6000);
+        function miss() {
+          if (done || ok) return; done = true; clearTimeout(timer);
+          if (!slow && !EVER) { SLOW = true; attach(slowSocket(), true); return; }
+          opening = null; rej(new Error("Couldn't connect. Try again in a moment.")); if (wantLive && document.visibilityState === "visible") retry();
+        }
+        s.onopen = function () { if (!done) s.send(JSON.stringify({ t: "hello", s: TAB })); };
+        s.onmessage = function (m) {
+          if (done) return; var d; try { d = JSON.parse(m.data); } catch (e) { return; }
+          if (d.t === "ready") { var again = tries > 0; ok = true; clearTimeout(timer); if (!slow) EVER = true; ws = s; opening = null; tries = 0; res(s); if (again) { for (var c in joined) s.send(JSON.stringify({ t: "join", code: c, name: joined[c] })); ev({ t: "online" }); } return; }
+          if (d.rid && pend[d.rid]) { var p = pend[d.rid]; delete pend[d.rid]; if (d.error) p[1](new Error(d.error)); else p[0](d); return; }
+          if (d.t === "change" || d.t === "state" || d.t === "msg" || d.t === "players" || d.t === "joined" || d.t === "err") ev(d);
+        };
+        s.onclose = function (e) { if (!ok) return miss(); if (ws === s) { ws = null; if (e.code === 4409) { TAB = newTab(); keepTab(); } } if (wantLive && document.visibilityState === "visible") retry(); };
+      }
+      var s = null; if (!SLOW) { try { s = new WebSocket(location.origin.replace(/^http/, "ws") + "/p/" + TOKEN + "/live"); } catch (e) { SLOW = true; } }
+      if (s) attach(s, false); else attach(slowSocket(), true);
+    });
+    return opening;
+  }
+  function retry() { tries++; setTimeout(function () { if (wantLive && !ws) connect().catch(function () {}); }, Math.min(30000, 700 * Math.pow(1.8, Math.min(tries, 8)))); }
+  document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible" && wantLive && !ws) { tries = Math.max(tries, 1); connect().catch(function () {}); } });
+  setInterval(function () { if (ws && ws.readyState === 1 && document.visibilityState === "visible") { try { ws.send("ping"); } catch (e) {} } }, 45000);
+  function wire(m) { wantLive = true; return connect().then(function (s) { return new Promise(function (res, rej) { var rid = "h" + (++seq); pend[rid] = [res, rej]; m.rid = rid; s.send(JSON.stringify(m)); setTimeout(function () { if (pend[rid]) { delete pend[rid]; rej(new Error("No answer from the server.")); } }, 12000); }); }); }
+  function code(c) { return String(c || "").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 24); }
+  function toast(t) { var d = document.createElement("div"); d.setAttribute("role", "status"); d.textContent = t; d.style.cssText = "position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:30;max-width:88vw;padding:10px 16px;border-radius:999px;background:#031a20;color:#cfe8ff;font:13px/1.35 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.35)"; document.body.appendChild(d); setTimeout(function () { d.remove(); }, 3600); }
+  function invite(a) {
+    var c = code(a.code), url = location.origin + (EMBED || !/^\/(a|p)\//.test(location.pathname) ? "/p/" + TOKEN : location.pathname) + (c ? "?room=" + encodeURIComponent(c) : ""), old = document.getElementById("nvinv"); if (old) old.remove();
+    var box = document.createElement("div"); box.id = "nvinv"; box.setAttribute("role", "dialog"); box.setAttribute("aria-label", "Invite people");
+    box.style.cssText = "position:fixed;inset:0;z-index:40;display:grid;place-items:end center;background:rgba(2,8,12,.55)";
+    box.innerHTML = "<div style=\"box-sizing:border-box;width:min(460px,100%);padding:20px 20px max(20px,env(safe-area-inset-bottom));background:#07151b;color:#e8f6ff;border-radius:20px 20px 0 0;font:15px/1.5 system-ui,sans-serif\"><b style=\"display:block;font-size:18px;margin-bottom:4px\">Invite people</b><span style=\"color:#9db8c8\">Anyone who opens this link joins you here.</span><input readonly aria-label=\"Invite link\" style=\"box-sizing:border-box;width:100%;margin:14px 0 12px;padding:12px;border-radius:12px;border:1px solid #1e3b47;background:#031014;color:#cfe8ff;font:14px ui-monospace,monospace\"><div style=\"display:flex;gap:10px\"><button data-k=\"copy\" style=\"flex:1\">Copy link</button><button data-k=\"share\" style=\"flex:1\">Share</button><button data-k=\"x\">Close</button></div></div>";
+    var inp = box.querySelector("input"); inp.value = url;
+    Array.prototype.forEach.call(box.querySelectorAll("button"), function (b) {
+      var k = b.getAttribute("data-k"); b.style.cssText += ";min-height:46px;padding:0 16px;border:0;border-radius:999px;font:600 15px system-ui,sans-serif;cursor:pointer;" + (k === "x" ? "background:#12303b;color:#cfe8ff" : "background:linear-gradient(135deg,#8ec5ff,#22d3ee);color:#031a20");
+      if (k === "share" && !navigator.share) { b.remove(); return; }
+      b.onclick = function () { if (k === "x") box.remove(); else if (k === "share") navigator.share({ title: document.title, text: String(a.text || "Join me"), url: url }).then(function () { box.remove(); }, function () {}); else { inp.focus(); inp.select(); var done = function () { b.textContent = "Copied"; }; if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done, function () { try { document.execCommand("copy"); done(); } catch (e) {} }); else { try { document.execCommand("copy"); done(); } catch (e) {} } } };
+    });
+    box.onclick = function (e) { if (e.target === box) box.remove(); };
+    document.body.appendChild(box); inp.focus(); inp.select();
+    return { url: url };
+  }
+  function run(op, a) {
+    a = a || {};
+    if (DATA[op]) return post(op, a).then(function (v) { if (op === "submit") toast("Sent. Only the owner of this page can read it."); return v; });
+    if (op === "watch") { wantLive = true; return connect().then(function () { return true; }); }
+    if (op === "invite") return Promise.resolve(invite(a));
+    var c = code(a.code); if (!c) return Promise.reject(new Error("That room name doesn't work."));
+    if (op === "room.join") { joined[c] = String(a.name || "").slice(0, 24); return wire({ t: "join", code: c, name: joined[c] }).then(function (d) { return { me: d.me, state: d.state, players: d.players }; }); }
+    if (op === "room.leave") { delete joined[c]; return ws ? wire({ t: "leave", code: c }).then(function () { return true; }) : Promise.resolve(true); }
+    if (op === "room.set" || op === "room.send") { wantLive = true; return connect().then(function (s) { s.send(JSON.stringify(op === "room.set" ? { t: "set", code: c, patch: a.patch } : { t: "send", code: c, data: a.data })); return true; }); }
+    return Promise.reject(new Error("Unknown request."));
+  }
+  window.addEventListener("message", function (e) {
+    var d = e.data; if (!FRAME.contentWindow || e.source !== FRAME.contentWindow || !d || typeof d !== "object") return;
+    if (d.type === "novion-kit") { var rid = d.rid, p; try { p = run(String(d.op), d.a); } catch (x) { p = Promise.reject(x); } p.then(function (v) { toApp({ type: "novion-kit-res", rid: rid, value: v }); }, function (x) { toApp({ type: "novion-kit-res", rid: rid, error: (x && x.message) || "Something went wrong." }); }); }
+    else if (d.type === "novion-art-storage" && d.id) { try { localStorage.setItem("novion_art_" + d.id, JSON.stringify(d.data || {}).slice(0, 500000)); } catch (x) {} }
+    else if (d.type === "novion-art-error" && errs++ < 1) post("err", { msg: String(d.msg || "").slice(0, 300) }).catch(function () {});
+  });
+  post("hit", { embed: !!EMBED }).catch(function () {});
+  return { reset: function () { for (var c in joined) if (ws) ws.send(JSON.stringify({ t: "leave", code: c })); joined = {}; } };
+}
