@@ -1,0 +1,24 @@
+// novion-tools: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+{
+  "name": "novion-tools",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "security.novion.currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "contact.novion.currentflo.com",
+      "custom_domain": true
+    }
+  ],
+  "keep_vars": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "b0e5cc7e-b9fe-4597-a430-573e97945d6a"
+    }
+  ]
+}

@@ -1,0 +1,93 @@
+"use strict";
+// Novion data screens. Loaded before app.js and uses its helpers.
+var dataTab = "Library";
+function pager(get, row, empty) { // a list that loads 50 at a time
+  var box = h("div", { class: "list" }), more = btn("Show more", function () { return load(); }), last = 0, n = 0, turn = 0;
+  async function load(fresh) {
+    if (fresh) { last = 0; n = 0; }
+    var my = fresh ? ++turn : turn, rows = await get(last); if (my !== turn) return;
+    if (fresh) fill(box);
+    rows.forEach(function (r) { last = r.id; n++; box.append(row(r)); });
+    if (!n) fill(box, h("p", { class: "item muted" }, empty));
+    more.hidden = rows.length < 50;
+  }
+  more.hidden = true;
+  return { el: h("div", { class: "stack" }, box, h("div", {}, more)), load: load };
+}
+function later(fn) { var t; return function () { clearTimeout(t); t = setTimeout(function () { fn().catch(function (e) { toast(e.message, true); }); }, 350); }; }
+function query(o) { return Object.keys(o).filter(function (k) { return o[k]; }).map(function (k) { return k + "=" + encodeURIComponent(o[k]); }).join("&"); }
+async function novionData(v) {
+  var d = await api("GET", "novion"), tabs = h("div", { class: "tabs" }), body = h("div", { class: "stack" });
+  var names = function (first) { return options([["", first]].concat(d.projects.map(function (p) { return [p.project, p.project]; })), ""); };
+  async function turn(t) {
+    dataTab = t; fill(tabs, ["Library", "Collected", "Learned", "Sources"].map(function (n) { return h("button", { class: n === t ? "on" : "", onclick: function () { turn(n).catch(function (e) { toast(e.message, true); }); } }, n); }));
+    await { Library: library, Collected: collected, Learned: learned, Sources: sources }[t]();
+  }
+  async function again() { d = await api("GET", "novion"); }
+  function need(what) { if (d.projects.length) return false; fill(body, h("div", { class: "empty" }, h("b", {}, "Nothing is shared with you yet"), "The owner chooses which " + what + " staff can see.")); return true; }
+
+  async function library() {
+    var s = h("input", { type: "search", placeholder: "Search the library", "aria-label": "Search the library" }), t = h("select", { "aria-label": "Topic" }, options([["", "All topics"]].concat(d.topics.map(function (x) { return [x, x]; })), "")), count = h("p", { class: "muted" });
+    var tell = function () { count.textContent = "Novion looks these up when it answers people, so changes reach every Novion user right away. " + d.library.toLocaleString() + " of " + d.max.toLocaleString() + " articles, " + d.own + " written by your team."; };
+    var list = pager(function (b) { return api("GET", "novion/library?" + query({ q: s.value.trim(), topic: t.value, before: b })); }, function (r) {
+      return h("div", { class: "item", style: "align-items:flex-start" }, h("details", { class: "grow" }, h("summary", {}, h("b", {}, r.title), " ", h("span", { class: r.own ? "tag ok" : "muted small" }, r.own ? "Your team" : r.topic)), h("p", { class: "muted", style: "white-space:pre-wrap;margin-top:6px" }, r.text)),
+        r.own ? btn("Edit", function () { return write(r); }, "quiet") : null,
+        btn("Remove", function () { return confirmBox("Remove " + r.title + "?", "Novion stops using it right away. Removing can't be undone" + (r.own ? "." : ", but you can write your own version."), "Remove", async function () { await api("DELETE", "novion/library/" + r.id); await after("Removed"); }); }, "quiet bad"));
+    }, "No articles match.");
+    async function after(m) { toast(m); await again(); tell(); await list.load(true); }
+    function write(r) {
+      return dialog(r ? "Edit " + r.title : "Add to Novion's library", [["title", "Title", { value: r && r.title }], ["text", "What should Novion know?", { type: "long", value: r && r.text, hint: "40 to 1,500 characters. Anyone using Novion may see this in an answer, so leave out private details." }], ["topic", "Topic", { options: d.topics.map(function (x) { return [x, x]; }), value: r ? r.topic : d.topics[0] }]], r ? "Save" : "Add to library", async function (x) { await api(r ? "PATCH" : "POST", "novion/library" + (r ? "/" + r.id : ""), x); await after(r ? "Saved" : "Added. Novion can find it within a few minutes."); });
+    }
+    s.oninput = later(function () { return list.load(true); }); t.onchange = later(function () { return list.load(true); }); tell();
+    fill(body, count, h("div", { class: "row" }, s, t, h("span", { class: "right" }, btn("Add to library", function () { return write(); }, "main"))), list.el); await list.load(true);
+  }
+
+  async function collected() {
+    if (need("data")) return;
+    var s = h("input", { type: "search", placeholder: "Search collected data", "aria-label": "Search collected data" }), p = h("select", { "aria-label": "Project" }, names("All projects")), o = h("select", { "aria-label": "Show" }, options([["", "Everything"], ["1", "Left out only"]], "")), picked = new Map(), acts = h("div", { class: "row" });
+    var list = pager(function (b) { return api("GET", "novion/items?" + query({ q: s.value.trim(), project: p.value, out: o.value, before: b })); }, function (r) {
+      var c = h("input", { type: "checkbox", style: "width:auto;margin-top:4px", "aria-label": "Pick this item", onchange: function () { if (c.checked && picked.size >= 50) { c.checked = false; return toast("Pick up to 50 at a time", true); } if (c.checked) picked.set(r.id, r); else picked.delete(r.id); bar(); } });
+      return h("div", { class: "item", style: "align-items:flex-start" }, c, h("details", { class: "grow" }, h("summary", { class: "cut" }, r.text.slice(0, 160)), h("p", { style: "white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px" }, r.text)), h("span", { class: "muted small", style: "white-space:nowrap" }, r.project + ", " + r.kind), r.out ? h("span", { class: "tag" }, "Left out") : null);
+    }, "Nothing matches.");
+    function fresh() { picked.clear(); bar(); return list.load(true); }
+    async function mark(out) { var r = await api("POST", "novion/items/out", { ids: Array.from(picked.keys()), out: out }); toast((out ? "Left out " : "Put back ") + many(r.changed, "item")); await fresh(); }
+    async function sets() { var m = await api("GET", "models"); if (!m.datasets.length) throw new Error("Make a training set first, under Models."); return m.datasets.map(function (x) { return [x.id, x.name + " (" + x.pairs + " pairs)"]; }); }
+    function bar() {
+      fill(acts, picked.size ? [h("b", {}, picked.size + " picked"), btn("Leave out", function () { return mark(true); }), btn("Put back", function () { return mark(false); }), btn("Add to a training set", async function () {
+        var l = await sets(); dialog("Add to a training set", [["dataset", "Training set", { options: l }]], "Add", async function (x) { var r = await api("POST", "novion/items/to-set", { ids: Array.from(picked.keys()), dataset: +x.dataset }); toast(many(r.added, "pair") + " added" + (r.skipped ? ", " + r.skipped + " skipped" : "")); await fresh(); }, "Only items with a question and an answer can be added. Everyone on the team can open training sets.");
+      }, "main")] : h("span", { class: "muted" }, "Pick items to leave them out or add them to a training set."));
+    }
+    async function bulk() {
+      var l = await sets(), from = d.projects.filter(function (x) { return ["Novion API", "Infinity AI", "Original Novion"].indexOf(x.project) >= 0; }).map(function (x) { return [x.project, x.project]; });
+      if (!from.length) throw new Error("No chats with questions and answers are shared with you.");
+      dialog("Import chats as training data", [["project", "From", { options: from }], ["q", "Only chats that mention", { optional: true, hint: "Leave empty to take the newest chats" }], ["count", "How many pairs?", { options: [["100", "100"], ["250", "250"], ["500", "500"], ["1000", "1,000"]] }], ["dataset", "Into", { options: l }]], "Import", async function (x) {
+        var added = 0, skipped = 0, next = null, want = +x.count;
+        do { var r = await api("POST", "novion/import", { project: x.project, q: x.q, dataset: +x.dataset, before: next }); added += r.added; skipped += r.skipped; next = r.next; toast(added + " pairs imported so far"); } while (next && added < want);
+        toast(""); return h("div", { class: "stack" }, h("h2", {}, many(added, "pair") + " imported"), h("p", { class: "muted" }, skipped ? skipped + " were skipped because they were automated, repeated, unfinished or too long." : "Nothing was skipped."), h("div", { class: "acts" }, h("button", { class: "btn", onclick: function (e) { e.target.closest("dialog").close(); } }, "Done"), h("button", { class: "btn main", onclick: function (e) { e.target.closest("dialog").close(); data(+x.dataset).catch(function (z) { toast(z.message, true); }); } }, "Review them")));
+      }, "Keys, passwords and card numbers are removed. Other personal details aren't, so review the pairs afterwards. Everyone on the team can open training sets.");
+    }
+    s.oninput = later(fresh); p.onchange = o.onchange = later(fresh); bar();
+    fill(body, h("p", { class: "muted" }, "The raw data the Novion brain studies. Leaving something out stops it being studied or used for training. It doesn't erase what was already learned from it, which you can fix under Learned."), h("div", { class: "row" }, s, p, o, h("span", { class: "right" }, btn("Import chats as training data", bulk, "main"))), acts, list.el); await list.load(true);
+  }
+
+  async function learned() {
+    if (need("data")) return;
+    var s = h("input", { type: "search", placeholder: "Search what it learned", "aria-label": "Search what it learned" }), p = h("select", { "aria-label": "Project" }, names("All projects")), o = h("select", { "aria-label": "Show" }, options([["", "In use"], ["1", "Turned off"]], ""));
+    var list = pager(function (b) { return api("GET", "novion/learned?" + query({ q: s.value.trim(), project: p.value, off: o.value, before: b })); }, function (r) {
+      return h("div", { class: "item" }, h("span", { class: "grow" }, r.content, h("br"), h("span", { class: "muted small" }, r.project + ", " + Math.round(r.confidence * 100) + "% sure, seen " + many(r.hits, "time"))),
+        btn("Correct", function () { return dialog("Correct this", [["content", "What's true?", { type: "long", value: r.content }]], "Save", async function (x) { await api("PATCH", "novion/learned/" + r.id, x); toast("Saved"); await list.load(true); }); }, "quiet"),
+        btn(r.active ? "Turn off" : "Turn on", async function () { await api("PATCH", "novion/learned/" + r.id, { active: !r.active }); toast(r.active ? "Turned off" : "Turned on"); await list.load(true); }, "quiet" + (r.active ? " bad" : "")));
+    }, "Nothing matches.");
+    s.oninput = later(function () { return list.load(true); }); p.onchange = o.onchange = later(function () { return list.load(true); });
+    fill(body, h("p", { class: "muted" }, "Facts the brain worked out from the collected data. They guide the brain itself. Novion's answers use the Library."), h("div", { class: "row" }, s, p, o, h("span", { class: "right" }, btn("Teach it a fact", function () { return dialog("Teach the brain a fact", [["project", "About", { options: d.projects.map(function (x) { return [x.project, x.project]; }) }], ["content", "What's true?", { type: "long" }]], "Teach", async function (x) { await api("POST", "novion/learned", x); toast("Saved"); await list.load(true); }); }, "main"))), list.el); await list.load(true);
+  }
+
+  async function sources() {
+    await again(); if (need("data")) return;
+    function flip(p, key, label) { var c = h("input", { type: "checkbox", style: "width:auto", checked: key === "paused" ? !p.paused : !!p.shared, onchange: async function () { var on = c.checked, x = { project: p.project }; x[key] = key === "paused" ? !on : on; c.disabled = true; try { await api("POST", "novion/project", x); p[key] = key === "paused" ? +!on : +on; toast("Saved"); } catch (e) { c.checked = !on; toast(e.message, true); } c.disabled = false; } }); return h("label", { style: "display:flex;gap:6px;align-items:center;font-weight:500;white-space:nowrap" }, c, label); }
+    fill(body, h("p", { class: "muted" }, "Choose where the brain learns from" + (me.role === "owner" ? ", and what staff with data access can see. Chats, files and trades can hold private details, so they start hidden." : ".") + " When you turn a source back on, the brain catches up on what it missed."),
+      h("div", { class: "list" }, d.projects.map(function (p) { return h("div", { class: "item", style: "flex-wrap:wrap" }, h("span", { class: "grow", style: "min-width:200px" }, h("b", {}, p.project), h("br"), h("span", { class: "muted small" }, (p.items === 1 ? "1 item (" : p.items.toLocaleString() + " items (") + p.kinds.split(",").join(", ") + "), " + Math.round(100 * p.studied / p.items) + "% studied" + (p.left_out ? ", " + p.left_out + " left out" : ""))), flip(p, "paused", "Learn from this"), me.role === "owner" ? flip(p, "shared", "Staff can see it") : null); })));
+  }
+  await turn(dataTab);
+  return h("div", { class: "page" }, head("Novion data", "Control what Novion knows and what it learns from."), tabs, body);
+}

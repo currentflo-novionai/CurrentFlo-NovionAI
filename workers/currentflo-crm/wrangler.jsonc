@@ -1,0 +1,28 @@
+// currentflo-crm: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Secrets kept on Cloudflare: CRM_KEY
+{
+  "name": "currentflo-crm",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "keep_vars": true,
+  "ai": {
+    "binding": "AI"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "ASSETS",
+      "id": "7910942510514a90a9150ca6f093795d"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "e86c4b59-4df9-4c62-91e7-36de699f8abd"
+    },
+    {
+      "binding": "SITE_DB",
+      "database_id": "083962f0-8ce5-4a53-a032-3c254d1a64bb"
+    }
+  ]
+}

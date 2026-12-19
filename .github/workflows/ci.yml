@@ -16,6 +16,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run check
+      - name: Every other Worker parses
+        run: find workers -name '*.js' -path '*/src/*' -print0 | xargs -0 -n1 node --check
       - name: Unit suites (real engine, in-memory database, scripted model)
         run: npm test
       - name: Browser suites (real client in Chrome)

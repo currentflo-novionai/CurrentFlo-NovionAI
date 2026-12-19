@@ -1,0 +1,75 @@
+// currentflo-team: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+{
+  "name": "currentflo-team",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-08-01",
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "base_dir": "src",
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": [
+        "**/*.js"
+      ],
+      "fallthrough": false
+    },
+    {
+      "type": "Text",
+      "globs": [
+        "**/*.txt",
+        "**/*.html",
+        "**/*.css"
+      ],
+      "fallthrough": false
+    }
+  ],
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "team.currentflo.com",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true
+  },
+  "keep_vars": true,
+  "ai": {
+    "binding": "AI"
+  },
+  "d1_databases": [
+    {
+      "binding": "BRAIN",
+      "database_id": "c7ceeb17-50a2-4172-9524-e4ac11738fe0"
+    },
+    {
+      "binding": "CONSOLE",
+      "database_id": "4caa8f96-5500-4d4e-82e4-2502532e3f8e"
+    },
+    {
+      "binding": "DB",
+      "database_id": "89bd96e5-d8dd-4cd5-accc-e90e291e46ed"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "currentflo-team-files"
+    }
+  ],
+  "vectorize": [
+    {
+      "binding": "LIB",
+      "index_name": "novion-library"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "ROOM",
+        "class_name": "TeamRoom"
+      }
+    ]
+  }
+}

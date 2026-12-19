@@ -1,0 +1,668 @@
+"use strict";
+// CurrentFlo Team dashboard. All user text is placed with textContent, never as HTML.
+var me = null, view = null, online = [], sock = null, retry = 0, unread = new Set(), drafts = new Map(), leaving = null;
+var $ = function (id) { return document.getElementById(id); };
+function h(tag, props) {
+  var e = document.createElement(tag), p = props || {};
+  Object.keys(p).forEach(function (k) {
+    var v = p[k];
+    if (v === undefined || v === null || v === false) return;
+    if (k.slice(0, 2) === "on") e.addEventListener(k.slice(2), v);
+    else if (k === "class") e.className = v;
+    else if (k === "value" || k === "disabled" || k === "checked" || k === "required" || k === "multiple" || k === "selected") e[k] = v;
+    else e.setAttribute(k, v);
+  });
+  for (var i = 2; i < arguments.length; i++) add(e, arguments[i]);
+  return e;
+}
+function add(e, k) { if (Array.isArray(k)) k.forEach(function (x) { add(e, x); }); else if (k || k === "") e.append(k); return e; }
+function fill(e) { e.replaceChildren(); for (var i = 1; i < arguments.length; i++) add(e, arguments[i]); return e; }
+function btn(label, fn, cls) { return h("button", { class: "btn " + (cls || ""), type: "button", onclick: function (ev) { busy(ev.currentTarget, fn); } }, label); }
+async function busy(b, fn) { if (b.disabled) return; b.disabled = true; try { await fn(); } catch (e) { toast(e.message, true); } finally { b.disabled = false; } }
+var tt;
+function toast(m, bad) { var t = $("toast"); t.textContent = m; t.className = m ? "on" + (bad ? " bad" : "") : ""; clearTimeout(tt); tt = setTimeout(function () { t.className = ""; }, bad ? 6000 : 2800); }
+async function api(method, path, data) {
+  var r;
+  try { r = await fetch("/api/" + path, { method: method, headers: data ? { "content-type": "application/json" } : {}, body: data ? JSON.stringify(data) : undefined }); }
+  catch (e) { throw new Error("Couldn't reach the server. Check your connection and try again."); }
+  var d = await r.json().catch(function () { return {}; });
+  if (!r.ok) {
+    if (r.status === 401 && me) { me = null; if (sock) sock.close(); door(); }
+    var err = new Error(d && d.error || "Something went wrong. Try again."); err.status = r.status; throw err;
+  }
+  return d;
+}
+var can = function (role) { var R = { viewer: 0, developer: 1, admin: 2, owner: 3 }; return R[me.role] >= R[role]; };
+function ago(t) {
+  var s = (Date.now() - t) / 1000;
+  if (s < 60) return "just now"; if (s < 3600) return Math.floor(s / 60) + " min ago"; if (s < 86400) return Math.floor(s / 3600) + " hr ago";
+  return new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" }) + ", " + new Date(t).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+function size(n) { return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(2) + " GB"; }
+function many(n, one, more) { return n + " " + (n === 1 ? one : more || one + "s"); }
+function go(x) { if (location.hash === "#" + x) route(); else location.hash = x; }
+function options(list, val) { return list.map(function (o) { return h("option", { value: o[0], selected: String(o[0]) === String(val) }, o[1]); }); }
+
+// One dialog for every question. Fields: [key, label, {type, options, value, hint, optional}]
+function dialog(title, fields, action, fn, note) {
+  var inputs = {}, err = h("p", { class: "err", role: "alert" }), ok = h("button", { class: "btn main" }, action);
+  var d = h("dialog", {}, h("form", { onsubmit: async function (ev) {
+    ev.preventDefault(); err.textContent = ""; ok.disabled = true;
+    var v = {}; Object.keys(inputs).forEach(function (k) { v[k] = inputs[k].value; });
+    try { var keep = await fn(v); if (keep) fill(d, keep); else d.close(); } catch (e) { err.textContent = e.message; } finally { ok.disabled = false; }
+  } }, h("h2", {}, title), note && h("p", { class: "muted" }, note), fields.map(function (f) {
+    var o = f[2] || {}, e = o.options ? h("select", {}, options(o.options, o.value)) : o.type === "long" ? h("textarea", { value: o.value || "", required: !o.optional }) : h("input", { type: o.type || "text", value: o.value || "", required: !o.optional, autocomplete: o.auto || "off" });
+    inputs[f[0]] = e; return h("label", {}, f[1], e, o.hint && h("small", {}, o.hint));
+  }), err, h("div", { class: "acts" }, h("button", { class: "btn", type: "button", onclick: function () { d.close(); } }, "Cancel"), ok)));
+  return show(d);
+}
+function show(d) { d.addEventListener("close", function () { d.remove(); }); document.body.append(d); d.showModal(); return d; }
+function confirmBox(title, note, action, fn) { return dialog(title, [], action, fn, note); }
+function linkBox(title, note, link) {
+  var i = h("input", { value: link, readonly: "" });
+  return h("div", { class: "stack" }, h("h2", {}, title), h("p", { class: "muted" }, note), i, h("div", { class: "acts" },
+    btn("Copy link", async function () { i.select(); await navigator.clipboard.writeText(link); toast("Link copied"); }, "main"), h("button", { class: "btn", onclick: function (e) { e.target.closest("dialog").close(); } }, "Done")));
+}
+
+// ---------- icons and avatars ----------
+var ICONS = {
+  home: "M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z",
+  tasks: "M9 11l3 3 8-8 M20 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11",
+  chat: "M21 12a8 8 0 0 1-11.6 7.1L3 21l1.9-6.4A8 8 0 1 1 21 12z",
+  news: "M3 11v2a1 1 0 0 0 1 1h3l5 4V6L7 10H4a1 1 0 0 0-1 1z M16 8.5a5 5 0 0 1 0 7 M19 5.5a9 9 0 0 1 0 13",
+  code: "M8 6l-6 6 6 6 M16 6l6 6-6 6",
+  files: "M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  models: "M9 3v3 M15 3v3 M9 18v3 M15 18v3 M3 9h3 M3 15h3 M18 9h3 M18 15h3 M6 6h12v12H6z M10 10h4v4h-4z",
+  data: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3z M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6 M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
+  team: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M22 21v-2a4 4 0 0 0-3-3.9 M16 3.1a4 4 0 0 1 0 7.8",
+  bell: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9 M10.3 21a1.9 1.9 0 0 0 3.4 0",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z M21 21l-4.3-4.3",
+  menu: "M4 6h16 M4 12h16 M4 18h16",
+  plus: "M12 5v14 M5 12h14",
+  out: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9",
+  user: "M20 21a8 8 0 0 0-16 0 M12 13a5 5 0 1 0 0-10 5 5 0 0 0 0 10z",
+  mail: "M3 5h18v14H3z M3 6l9 7 9-7",
+  phone: "M5 3h4l2 5-2.5 1.5a11 11 0 0 0 6 6L16 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 5a2 2 0 0 1 2-2",
+  cal: "M4 5h16v16H4z M4 10h16 M8 3v4 M16 3v4",
+  pin: "M12 17v5 M9 10.8V4h6v6.8l3 3.2v2H6v-2z",
+  check: "M5 12l5 5L20 7",
+  close: "M6 6l12 12 M18 6 6 18",
+};
+function icon(n, cls) {
+  var ns = "http://www.w3.org/2000/svg", s = document.createElementNS(ns, "svg"), p = document.createElementNS(ns, "path");
+  s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", "ic" + (cls ? " " + cls : "")); s.setAttribute("aria-hidden", "true");
+  p.setAttribute("d", ICONS[n]); s.append(p); return s;
+}
+function initials(name) { var w = String(name || "?").trim().split(/\s+/); return ((w[0] || "?")[0] + (w.length > 1 ? w[w.length - 1][0] : "")).toUpperCase(); }
+function avatar(p, big) { var hue = [212, 192, 168, 228, 200, 178, 244][(p.id || p.user_id || 0) % 7]; return h("span", { class: "av" + (big ? " big" : ""), style: "--h:" + hue, title: p.name || p.who || "" }, initials(p.name || p.who)); }
+function isOnline(id) { return online.some(function (o) { return o.id === id; }); }
+function cap(s) { return s ? s[0].toUpperCase() + s.slice(1) : ""; }
+function dueText(d) {
+  if (!d) return "";
+  var today = new Date(); today.setHours(0, 0, 0, 0);
+  var x = new Date(d + "T00:00:00"), days = Math.round((x - today) / 864e5);
+  return days === 0 ? "Due today" : days === 1 ? "Due tomorrow" : days === -1 ? "Due yesterday" : days < 0 ? Math.abs(days) + " days late" : "Due " + x.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+function late(t) { return t.due && t.status !== "done" && t.due < new Date().toISOString().slice(0, 10); }
+
+// ---------- sign in ----------
+function wave() {
+  var ns = "http://www.w3.org/2000/svg", s = document.createElementNS(ns, "svg"); s.setAttribute("viewBox", "0 0 600 300"); s.setAttribute("preserveAspectRatio", "none"); s.setAttribute("aria-hidden", "true");
+  [["#1560ee", 0], ["#1390f6", 1], ["#0fd0ff", 2], ["#14dbd2", 3], ["#19e6a8", 4]].forEach(function (c) {
+    var p = document.createElementNS(ns, "path"), y = 90 + c[1] * 30;
+    p.setAttribute("d", "M-10 " + (y + 70) + " C 150 " + (y - 90) + ", 260 " + (y + 170) + ", 400 " + (y + 30) + " S 560 " + (y - 30) + ", 620 " + (y - 60));
+    p.setAttribute("fill", "none"); p.setAttribute("stroke", c[0]); p.setAttribute("stroke-width", "9"); p.setAttribute("stroke-linecap", "round"); s.append(p);
+  });
+  return s;
+}
+var brand = function (href) { return h("a", { class: "brand", href: href }, h("img", { src: "https://currentflo.com/logo.png", alt: "" }), h("span", {}, "CurrentFlo", h("small", {}, "Team"))); };
+function frame(form) {
+  document.querySelectorAll("dialog").forEach(function (d) { d.close(); }); view = null;
+  fill($("app"), h("div", { class: "door" }, h("div", { class: "side" }, brand("https://currentflo.com"), h("div", { class: "pitch" }, h("p", {}, "Build it together."), h("span", {}, "Code, chat, files, models and tasks for the CurrentFlo team, in one place.")), wave(), h("small", { class: "legal" }, "Authorized CurrentFlo staff only. Sign-ins and changes are logged.")),
+    h("div", { class: "form" }, form, h("small", { class: "muted" }, "\u00a9 2026 CurrentFlo, operated by NK2 LLC"))));
+  var i = form.querySelector("input:not([hidden])"); if (i) i.focus();
+}
+async function submit(ev, err, fn) { ev.preventDefault(); var b = ev.target.querySelector("button.main"); err.textContent = ""; b.disabled = true; try { await fn(); } catch (e) { err.textContent = e.message; b.disabled = false; } }
+function secret(auto, min) {
+  var i = h("input", { type: "password", required: true, autocomplete: auto, minlength: min }), t = h("button", { type: "button", class: "peek", "aria-label": "Show password", onclick: function () { var on = i.type === "password"; i.type = on ? "text" : "password"; t.textContent = on ? "Hide" : "Show"; t.setAttribute("aria-label", on ? "Hide password" : "Show password"); } }, "Show");
+  return { input: i, el: h("div", { class: "pw" }, i, t) };
+}
+function door() {
+  var e = h("input", { type: "email", required: true, autocomplete: "username" }), p = secret("current-password"), err = h("p", { class: "err", role: "alert" });
+  frame(h("form", { onsubmit: function (ev) { submit(ev, err, async function () { await api("POST", "login", { email: e.value, password: p.input.value }); await start(); }); } },
+    h("h1", {}, "Staff login"), h("p", { class: "muted" }, "Sign in to the CurrentFlo team workspace."), h("label", {}, "Work email", e), h("label", {}, "Password", p.el), err, h("button", { class: "btn main" }, "Sign in"),
+    h("p", { class: "muted small" }, "Accounts are set up by an admin. Forgot your password? Ask an admin for a reset link.")));
+}
+async function join() {
+  var token = location.hash.slice(1), i;
+  try { i = await api("POST", "join/check", { token: token }); }
+  catch (e) { return frame(h("form", {}, h("h1", {}, "This link doesn't work"), h("p", { class: "muted" }, e.message), h("a", { href: "/" }, "Go to staff login"))); }
+  var fresh = i.kind === "invite", n = h("input", { required: fresh, autocomplete: "name" }), p = secret("new-password", 10), err = h("p", { class: "err", role: "alert" });
+  frame(h("form", { onsubmit: function (ev) { submit(ev, err, async function () { await api("POST", "join", { token: token, name: n.value, password: p.input.value }); history.replaceState(null, "", "/"); await start(); }); } },
+    h("h1", {}, fresh ? "Set up your account" : "Choose a new password"), h("p", { class: "muted" }, i.email), h("input", { type: "email", value: i.email, autocomplete: "username", hidden: "" }), fresh && h("label", {}, "Your name", n),
+    h("label", {}, "Password", p.el, h("small", {}, "At least 10 characters")), err, h("button", { class: "btn main" }, fresh ? "Create account" : "Save password")));
+}
+
+// ---------- frame ----------
+var PAGES = [["Workspace", [["home", "Home"], ["tasks", "Tasks"], ["chat", "Chat"], ["news", "Announcements"]]], ["Build", [["code", "Code"], ["files", "Files"], ["models", "Models"], ["data", "Novion data"]]], ["Company", [["team", "People"]]]], NAV = [];
+function ownPassword() {
+  var p = secret("new-password", 10), err = h("p", { class: "err", role: "alert" });
+  frame(h("form", { onsubmit: function (ev) { submit(ev, err, async function () { await api("POST", "password", { next: p.input.value }); await start(); }); } }, h("h1", {}, "Welcome, " + me.name.split(" ")[0]), h("p", { class: "muted" }, "Choose your own password to finish setting up your account."), h("input", { type: "email", value: me.email, autocomplete: "username", hidden: "" }), h("label", {}, "New password", p.el, h("small", {}, "At least 10 characters")), err, h("button", { class: "btn main" }, "Save password")));
+}
+var notices = { unread: 0 };
+async function start() {
+  me = await api("GET", "me");
+  if (!me) return door();
+  if (me.temp) return ownPassword();
+  NAV = [];
+  var groups = PAGES.map(function (g) {
+    var items = g[1].filter(function (n) { return n[0] !== "data" || (me.data && can("developer")); });
+    NAV = NAV.concat(items);
+    return h("div", { class: "group" }, h("span", { class: "glabel" }, g[0]), items.map(function (n) { return h("a", { class: "nav", href: "#" + n[0], id: "nav-" + n[0] }, icon(n[0]), h("span", {}, n[1])); }));
+  });
+  var bell = h("button", { class: "iconbtn", id: "bell", "aria-label": "Notifications", onclick: function (e) { e.stopPropagation(); bellPanel(); } }, icon("bell"), h("i", { class: "count", id: "unread", hidden: "" }));
+  fill($("app"), h("div", { class: "shell" },
+    h("aside", { class: "side", id: "side" }, h("div", { class: "sidehead" }, brand("#home"), h("button", { class: "iconbtn only-m", "aria-label": "Close menu", onclick: menu }, icon("close"))), h("nav", { "aria-label": "Main" }, groups),
+      h("a", { class: "me", href: "#profile", id: "nav-profile" }, avatar(me), h("span", { class: "grow" }, h("b", { class: "cut" }, me.name), h("small", { class: "cut" }, me.title || cap(me.role))))),
+    h("div", { class: "scrim", onclick: menu }),
+    h("div", { class: "body" }, h("header", { class: "top" }, h("button", { class: "iconbtn only-m", "aria-label": "Open menu", onclick: menu }, icon("menu")),
+      h("button", { class: "find", onclick: palette }, icon("search"), h("span", {}, "Search people, projects, models"), h("kbd", {}, /Mac/.test(navigator.platform) ? "\u2318K" : "Ctrl K")),
+      h("span", { class: "right row", style: "gap:14px;flex-wrap:nowrap" }, h("span", { class: "stack-av", id: "here", "aria-label": "Online now" }), bell, h("a", { class: "iconbtn", href: "#profile", "aria-label": "Your profile" }, avatar(me)))),
+      h("main", { class: "main", id: "main" }))));
+  connect(); route(); loadNotices();
+}
+function menu() { document.body.classList.toggle("menu-open"); }
+function here() {
+  var el = $("here"); if (!el) return;
+  fill(el, online.slice(0, 4).map(function (p) { return avatar(p); }), online.length > 4 ? h("span", { class: "av more" }, "+" + (online.length - 4)) : null);
+  el.title = online.map(function (p) { return p.name; }).join(", ") + " online";
+}
+async function loadNotices() { try { notices = await api("GET", "notices"); var u = $("unread"); if (u) { u.hidden = !notices.unread; u.textContent = notices.unread > 9 ? "9+" : notices.unread; } } catch (e) {} }
+function closePops() { document.querySelectorAll(".pop").forEach(function (p) { p.remove(); }); }
+async function bellPanel() {
+  if (document.querySelector(".pop.bellpop")) return closePops();
+  closePops(); await loadNotices();
+  var seen = notices.seen, p = h("div", { class: "pop bellpop", role: "dialog", "aria-label": "Notifications", onclick: function (e) { e.stopPropagation(); } }, h("div", { class: "pophead" }, h("b", {}, "Notifications")),
+    notices.items.length ? h("div", { class: "poplist" }, notices.items.map(function (n) { return h("a", { class: "notice" + (n.at > seen ? " new" : ""), href: "#" + (n.link || "home"), onclick: closePops }, h("span", { class: "grow" }, n.text), h("small", { class: "muted" }, ago(n.at))); })) : h("p", { class: "muted", style: "padding:18px" }, "You're all caught up. Tasks given to you and announcements show up here."));
+  $("bell").after(p);
+  if (notices.unread) { await api("POST", "notices/seen", {}); notices.unread = 0; $("unread").hidden = true; }
+}
+document.addEventListener("click", closePops);
+function connect() {
+  if (sock && sock.readyState < 2) return;
+  var s = sock = new WebSocket(location.origin.replace("http", "ws") + "/api/live");
+  s.onopen = function () { if (retry && view && view.again) view.again(); retry = 0; };
+  s.onmessage = function (e) {
+    var m = JSON.parse(e.data);
+    if (m.type === "online") { online = m.people; here(); }
+    if (m.type === "notice" && m.to.indexOf(me.id) >= 0) loadNotices();
+    if (m.type === "message" && m.message.user_id !== me.id && !(view && view.channel === m.message.channel_id)) { unread.add(m.message.channel_id); marks(); }
+    if (view && view.on) view.on(m);
+  };
+  s.onclose = function () { if (!me || s !== sock) return; online = []; here(); retry++; setTimeout(async function () { if (!me) return; try { if (!(await api("GET", "me"))) { me = null; return door(); } } catch (e) {} if (me) connect(); }, Math.min(30000, 1000 * Math.pow(2, retry))); };
+}
+function marks() { var n = $("nav-chat"); if (!n) return; var d = n.querySelector(".dot"); if (d) d.remove(); if (unread.size) n.append(h("i", { class: "dot", title: "New messages" })); document.querySelectorAll("[data-ch]").forEach(function (e) { var x = e.querySelector(".dot"); if (x) x.remove(); if (unread.has(+e.dataset.ch)) e.append(h("i", { class: "dot right" })); }); }
+var dirty = function () { return drafts.size > 0; };
+async function route() {
+  if (location.pathname === "/join") return join();
+  if (!me) return;
+  document.body.classList.remove("menu-open"); closePops();
+  var a = (location.hash.slice(1) || "home").split("/"), v = { home: home, tasks: tasks, news: news, profile: profile, code: code, chat: chat, files: files, models: models, data: me.data && can("developer") ? novionData : home, team: team }[a[0]] || home;
+  NAV.concat([["profile"]]).forEach(function (n) { var e = $("nav-" + n[0]), on = n[0] === a[0]; if (!e) return; e.classList.toggle("on", on); if (on) e.setAttribute("aria-current", "page"); else e.removeAttribute("aria-current"); });
+  var my = view = {}; marks();
+  try { var el = await v(my, +a[1] || 0, +a[2] || 0); if (view === my && el) { fill($("main"), el); $("main").scrollTop = 0; if (my.after) my.after(); } }
+  catch (e) { if (view === my && me) fill($("main"), h("div", { class: "page" }, h("div", { class: "empty" }, h("b", {}, "This page didn't load"), e.message, btn("Try again", route)))); }
+}
+function head(t, sub) { return h("div", { class: "head" }, h("div", {}, h("h1", {}, t), sub && h("p", { class: "muted" }, sub)), [].slice.call(arguments, 2)); }
+function panel(title, extra) { var p = h("section", { class: "panel" }, h("div", { class: "phead" }, h("h2", {}, title), extra)); for (var i = 2; i < arguments.length; i++) add(p, arguments[i]); return p; }
+
+// ---------- search ----------
+function palette() {
+  if (document.querySelector("dialog.palette")) return;
+  var input = h("input", { type: "search", placeholder: "Search people, projects, models, tasks", "aria-label": "Search" }), list = h("div", { class: "results", role: "listbox" }), pick = 0, rows = [], turn = 0, d;
+  function draw(found) {
+    var s = input.value.trim().toLowerCase();
+    rows = NAV.filter(function (n) { return !s || n[1].toLowerCase().indexOf(s) >= 0; }).map(function (n) { return { kind: "Go to", name: n[1], link: n[0] }; }).concat(found || []);
+    pick = Math.min(pick, Math.max(0, rows.length - 1));
+    fill(list, rows.length ? rows.map(function (r, i) { return h("a", { class: "res" + (i === pick ? " on" : ""), href: "#" + r.link, role: "option", onclick: function () { d.close(); } }, h("span", { class: "tag" }, r.kind), h("span", { class: "grow cut" }, r.name, r.sub ? h("small", { class: "muted" }, "  " + r.sub) : null)); }) : h("p", { class: "muted", style: "padding:14px" }, "Nothing matches."));
+  }
+  var look = later(async function () { var my = ++turn, s = input.value.trim(); if (s.length < 2) return draw(); var r = await api("GET", "search?q=" + encodeURIComponent(s)); if (my === turn) draw(r.results); });
+  input.addEventListener("input", function () { pick = 0; draw(); look(); });
+  input.addEventListener("keydown", function (e) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); pick = (pick + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % Math.max(1, rows.length); draw(rows.filter(function (r) { return r.kind !== "Go to"; })); }
+    if (e.key === "Enter" && rows[pick]) { e.preventDefault(); d.close(); go(rows[pick].link); }
+  });
+  d = show(h("dialog", { class: "palette" }, h("div", { class: "find big" }, icon("search"), input), list));
+  draw(); input.focus();
+}
+
+// ---------- home ----------
+function greet() { var hr = new Date().getHours(); return hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening"; }
+async function home(v) {
+  var r = await Promise.all([api("GET", "home"), api("GET", "dash")]), d = r[0], w = r[1], who = h("div", { class: "people" }), onl = h("b", { class: "num" });
+  function people() { onl.textContent = online.length || "-"; here(); fill(who, online.length ? online.map(function (p) { return h("a", { class: "person", href: "#team/" + p.id }, avatar(p), h("span", {}, p.name)); }) : h("span", { class: "muted" }, "Connecting")); }
+  people();
+  v.on = function (m) { if (m.type === "online") people(); if (m.type === "activity" || m.type === "tasks") { clearTimeout(v.t); v.t = setTimeout(function () { if (view === v) route(); }, 1500); } };
+  var used = Math.round(100 * d.testing.used / d.testing.limit);
+  var stat = function (label, value, note, link, extra) { return h(link ? "a" : "div", { class: "stat", href: link && "#" + link }, h("span", { class: "muted" }, label), h("b", { class: "num" }, String(value)), extra, note && h("small", { class: "muted" }, note)); };
+  return h("div", { class: "page wide" },
+    h("div", { class: "hello" }, h("div", {}, h("h1", {}, greet() + ", " + me.name.split(" ")[0]), h("p", { class: "muted" }, new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }) + (me.title ? ". " + me.title + (me.dept ? ", " + me.dept : "") : ""))),
+      h("div", { class: "row" }, can("developer") && btn("New task", function () { return taskForm(); }, "main"), can("developer") && btn("New project", newProject))),
+    !me.title && h("a", { class: "nudge", href: "#profile" }, icon("user"), h("span", { class: "grow" }, "Add your job title and department so teammates know what you work on."), h("b", {}, "Finish your profile")),
+    h("div", { class: "stats" }, stat("Your open tasks", w.open, w.late ? w.late + " overdue" : "None overdue", "tasks"), stat("Online now", "", "of " + many(d.people, "teammate"), "team", onl), stat("Code projects", d.projects, many(d.files, "shared file"), "code"),
+      stat("Model testing today", used + "%", "of the team's daily allowance", "models", h("span", { class: "meter" }, h("i", { style: "width:" + Math.min(100, used) + "%" })))),
+    h("div", { class: "grid" },
+      h("div", { class: "stack", style: "gap:20px" },
+        panel("Your tasks", h("a", { href: "#tasks" }, "All tasks"), w.mine.length ? h("div", { class: "list" }, w.mine.map(function (t) { return taskRow(t, route); })) : h("p", { class: "muted pad" }, "Nothing assigned to you. Tasks your team gives you will show up here.")),
+        panel("Latest work", null, h("div", { class: "list feed" }, d.activity.length ? d.activity.slice(0, 15).map(function (a) { return h(a.link ? "a" : "div", { class: "item", href: a.link && "#" + a.link }, avatar(a), h("span", { class: "grow" }, h("b", {}, a.who || "CurrentFlo"), " " + a.text), h("small", { class: "muted nowrap" }, ago(a.at))); }) : h("p", { class: "muted pad" }, "Saves, uploads and training runs will show up here.")))),
+      h("div", { class: "stack", style: "gap:20px" },
+        panel("Announcements", h("a", { href: "#news" }, can("admin") ? "Post" : "All"), w.news.length ? h("div", { class: "list" }, w.news.map(function (n) { return h("a", { class: "item news", href: "#news" }, h("span", { class: "grow" }, h("b", {}, n.pinned ? [icon("pin", "sm"), " "] : null, n.title), h("small", { class: "muted clamp" }, n.body)), h("small", { class: "muted nowrap" }, ago(n.at))); })) : h("p", { class: "muted pad" }, "No announcements yet.")),
+        panel("Online now", null, who),
+        can("developer") && panel("Quick start", null, h("div", { class: "quick" }, btn("Add a model", newModel), btn("Upload files", function () { go("files"); }), btn("Open chat", function () { go("chat"); }))))));
+}
+function taskRow(t, after) {
+  var box = h("button", { class: "tick" + (t.status === "done" ? " on" : ""), "aria-label": t.status === "done" ? "Mark not done" : "Mark done", onclick: function () { busy(box, async function () { await api("PATCH", "tasks/" + t.id, { status: t.status === "done" ? "todo" : "done" }); toast(t.status === "done" ? "Moved back to to do" : "Done"); await after(); }); } }, icon("check"));
+  return h("div", { class: "item task" }, box, h("button", { class: "grow plain", onclick: function () { taskForm(t, after); } }, h("b", { class: "cut" }, t.title), h("small", { class: "muted" }, [t.status === "doing" ? "In progress" : "", t.by_name && t.created_by !== me.id ? "from " + t.by_name : ""].filter(Boolean).join(", "))),
+    t.priority === 2 && h("span", { class: "tag hot" }, "High"), t.due && h("small", { class: late(t) ? "late nowrap" : "muted nowrap" }, dueText(t.due)));
+}
+
+// ---------- tasks ----------
+var taskWho = "all", peopleCache = null;
+async function staff() { if (!peopleCache) peopleCache = (await api("GET", "team")).people.filter(function (p) { return p.active; }); return peopleCache; }
+async function taskForm(t, after) {
+  var ppl = await staff(), mine = !t || t.created_by === me.id || can("admin");
+  if (t && (!can("developer") || !mine) && t.assignee !== me.id) throw new Error("Only the person it's assigned to, whoever made it, or an admin can change this task.");
+  var full = can("developer") && (mine || (t && t.assignee === me.id));
+  var f = full ? [["title", "Task", { value: t && t.title }], ["notes", "Details", { type: "long", value: t && t.notes, optional: true }], ["assignee", "Assign to", { options: [["", "Nobody yet"]].concat(ppl.map(function (p) { return [p.id, p.name + (p.id === me.id ? " (you)" : "")]; })), value: t ? t.assignee || "" : me.id }],
+    ["due", "Due date", { type: "date", value: t && t.due, optional: true }], ["priority", "Priority", { options: [[0, "Low"], [1, "Normal"], [2, "High"]], value: t ? t.priority : 1 }], ["status", "Status", { options: [["todo", "To do"], ["doing", "In progress"], ["done", "Done"]], value: t ? t.status : "todo" }]]
+    : [["status", "Status", { options: [["todo", "To do"], ["doing", "In progress"], ["done", "Done"]], value: t.status }]];
+  var d = dialog(t ? (full ? "Edit task" : t.title) : "New task", f, t ? "Save" : "Add task", async function (x) {
+    if (x.assignee !== undefined) x.assignee = +x.assignee || null;
+    await api(t ? "PATCH" : "POST", "tasks" + (t ? "/" + t.id : ""), x); toast(t ? "Saved" : "Task added"); await (after || route)();
+  }, t && !full ? t.notes || null : null);
+  if (t && full && (t.created_by === me.id || can("admin"))) d.querySelector(".acts").prepend(btn("Delete", function () { d.close(); return confirmBox("Delete this task?", "This can't be undone.", "Delete task", async function () { await api("DELETE", "tasks/" + t.id); toast("Deleted"); await (after || route)(); }); }, "quiet bad"));
+  return d;
+}
+async function tasks(v) {
+  var list = await api("GET", "tasks?who=" + (taskWho === "all" ? "" : taskWho)), cols = [["todo", "To do"], ["doing", "In progress"], ["done", "Done"]];
+  v.on = function (m) { if (m.type === "tasks") { clearTimeout(v.t); v.t = setTimeout(function () { if (view === v && !document.querySelector("dialog")) route(); }, 800); } };
+  var seg = h("div", { class: "seg", role: "group", "aria-label": "Show" }, [["all", "Everyone"], ["me", "Assigned to me"], ["by", "Made by me"]].map(function (o) { return h("button", { class: o[0] === taskWho ? "on" : "", "aria-pressed": String(o[0] === taskWho), onclick: function () { taskWho = o[0]; route(); } }, o[1]); }));
+  async function move(id, status) { var t = list.find(function (x) { return x.id === id; }); if (!t || t.status === status) return; try { await api("PATCH", "tasks/" + id, { status: status }); toast(status === "done" ? "Done" : "Moved"); route(); } catch (e) { toast(e.message, true); } }
+  function card(t) {
+    var c = h("div", { class: "card p" + t.priority + (late(t) ? " is-late" : ""), draggable: "true", tabindex: "0", role: "button", "aria-label": t.title, onclick: function () { taskForm(t).catch(function (e) { toast(e.message, true); }); }, onkeydown: function (e) { if (e.key === "Enter") c.click(); }, ondragstart: function (e) { e.dataTransfer.setData("text/plain", t.id); c.classList.add("drag"); }, ondragend: function () { c.classList.remove("drag"); } },
+      h("b", {}, t.title), t.notes && h("small", { class: "muted clamp" }, t.notes),
+      h("div", { class: "row foot" }, t.assignee ? avatar({ id: t.assignee, name: t.assignee_name }) : h("span", { class: "av empty", title: "Nobody yet" }, "?"), t.priority === 2 && h("span", { class: "tag hot" }, "High"), t.due && h("small", { class: "right " + (late(t) ? "late" : "muted") }, icon("cal", "sm"), " " + dueText(t.due))));
+    return c;
+  }
+  return h("div", { class: "page wide" }, head("Tasks", "Who's doing what, and what's next. Drag a card to move it.", seg, can("developer") && btn("New task", function () { return taskForm(); }, "main")),
+    h("div", { class: "board" }, cols.map(function (col) {
+      var mine = list.filter(function (t) { return t.status === col[0]; });
+      var lane = h("div", { class: "lane", ondragover: function (e) { e.preventDefault(); lane.classList.add("over"); }, ondragleave: function () { lane.classList.remove("over"); }, ondrop: function (e) { e.preventDefault(); lane.classList.remove("over"); move(+e.dataTransfer.getData("text/plain"), col[0]); } },
+        h("div", { class: "lhead" }, h("b", {}, col[1]), h("span", { class: "tag" }, String(mine.length))), mine.map(card), !mine.length && h("p", { class: "muted small pad" }, col[0] === "done" ? "Finished tasks stay here for 30 days." : "Nothing here."));
+      return lane;
+    })));
+}
+
+// ---------- announcements ----------
+async function news(v) {
+  var list = await api("GET", "news");
+  function post() { return dialog("Post an announcement", [["title", "Headline"], ["body", "Message", { type: "long" }], ["pinned", "Pin to the top of Home", { options: [["", "No"], ["1", "Yes"]] }]], "Post", async function (x) { x.pinned = !!x.pinned; await api("POST", "news", x); toast("Posted. Everyone gets a notification."); route(); }); }
+  return h("div", { class: "page" }, head("Announcements", "News and updates for everyone at CurrentFlo.", can("admin") && btn("Post an announcement", post, "main")),
+    list.length ? h("div", { class: "stack", style: "gap:14px" }, list.map(function (n) { return h("article", { class: "panel post" }, h("div", { class: "row" }, avatar({ id: n.user_id, name: n.who }), h("span", { class: "grow" }, h("b", {}, n.who || "CurrentFlo"), h("br"), h("small", { class: "muted" }, new Date(n.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))), n.pinned ? h("span", { class: "tag" }, icon("pin", "sm"), " Pinned") : null,
+      can("admin") && btn(n.pinned ? "Unpin" : "Pin", async function () { await api("PATCH", "news/" + n.id, { pinned: !n.pinned }); route(); }, "quiet"), can("admin") && btn("Delete", function () { return confirmBox("Delete this announcement?", "It's removed for everyone.", "Delete", async function () { await api("DELETE", "news/" + n.id); route(); }); }, "quiet bad")), h("h2", {}, n.title), h("p", { class: "body" }, n.body)); }))
+      : h("div", { class: "empty" }, h("b", {}, "No announcements yet"), can("admin") ? "Share news, wins and changes with the whole team. Everyone gets a notification." : "Company news and updates will show up here."));
+}
+
+// ---------- profile ----------
+async function profile() {
+  var f = {}, err = h("p", { class: "err", role: "alert" });
+  [["name", "Full name", 60], ["title", "Job title", 80], ["dept", "Department", 60], ["phone", "Work phone", 30]].forEach(function (x) { f[x[0]] = h("input", { value: me[x[0]] || "", maxlength: x[2], required: x[0] === "name", autocomplete: x[0] === "name" ? "name" : x[0] === "phone" ? "tel" : "off" }); });
+  f.bio = h("textarea", { value: me.bio || "", maxlength: 500 });
+  var pw = { current: secret("current-password"), next: secret("new-password", 10) }, perr = h("p", { class: "err", role: "alert" });
+  return h("div", { class: "page" }, head("Your profile", "This is what teammates see in People."),
+    h("div", { class: "pgrid" },
+      h("section", { class: "panel who" }, avatar(me, true), h("h2", {}, me.name), h("p", { class: "muted" }, me.title || "No job title yet"), h("span", { class: "tag" }, cap(me.role)), h("p", { class: "muted small" }, me.email)),
+      h("div", { class: "stack", style: "gap:20px" },
+        h("form", { class: "panel form2", onsubmit: function (ev) { submit(ev, err, async function () { var x = {}; Object.keys(f).forEach(function (k) { x[k] = f[k].value; }); await api("PATCH", "profile", x); peopleCache = null; await start(); location.hash = "profile"; toast("Profile saved"); }); } },
+          h("h2", {}, "Details"), h("div", { class: "two-f" }, h("label", {}, "Full name", f.name), h("label", {}, "Job title", f.title, h("small", {}, "For example Frontend developer")), h("label", {}, "Department", f.dept, h("small", {}, "For example Engineering")), h("label", {}, "Work phone", f.phone)), h("label", {}, "About you", f.bio, h("small", {}, "What you work on and how to reach you")), err, h("div", { class: "acts" }, h("button", { class: "btn main" }, "Save profile"))),
+        h("form", { class: "panel form2", onsubmit: function (ev) { submit(ev, perr, async function () { await api("POST", "password", { current: pw.current.input.value, next: pw.next.input.value }); ev.target.reset(); toast("Password changed. Your other devices were signed out."); }); } },
+          h("h2", {}, "Password"), h("input", { type: "email", value: me.email, autocomplete: "username", hidden: "" }), h("div", { class: "two-f" }, h("label", {}, "Current password", pw.current.el), h("label", {}, "New password", pw.next.el, h("small", {}, "At least 10 characters"))), perr, h("div", { class: "acts" }, h("button", { class: "btn main" }, "Change password"))),
+        h("section", { class: "panel" }, h("h2", {}, "Sessions"), h("p", { class: "muted" }, "Signed in on a shared or lost device? Sign out everywhere else. You stay signed in here."), h("div", { class: "acts" },
+          btn("Sign out other devices", async function () { var r = await api("POST", "sessions/others", {}); toast(r.ended ? "Signed out " + many(r.ended, "other session") : "No other sessions were open"); }),
+          btn("Sign out", async function () { if (dirty() && !window.confirm("You have unsaved code. Sign out anyway?")) return; await api("POST", "logout", {}); drafts.clear(); location.href = "/"; }, "bad"))))));
+}
+
+// ---------- code ----------
+function newProject() { return dialog("New project", [["name", "Project name"], ["about", "What is it?", { optional: true }]], "Create project", async function (v) { var r = await api("POST", "projects", v); go("code/" + r.id); }); }
+var CM = "https://cdn.jsdelivr.net/npm/codemirror@5.65.18/", cmReady = null;
+function asset(path, hash) {
+  return new Promise(function (ok, no) {
+    var css = path.slice(-3) === "css", e = css ? h("link", { rel: "stylesheet", href: CM + path }) : h("script", { src: CM + path });
+    e.integrity = "sha384-" + hash; e.crossOrigin = "anonymous"; e.onload = ok; e.onerror = no; document.head.append(e);
+  });
+}
+function editorKit() {
+  return cmReady = cmReady || (async function () {
+    try {
+      await Promise.all([asset("lib/codemirror.css", "bsaAhvdduZPAwUb7RRLRvDgtEtOsggrgjkr/EjPO1i/vdoi+DmdLaG79UOt6M5hD"), asset("lib/codemirror.js", "MXj9uwqM5IjRpa3ixv/M8o0m/8gSvaL+hHZpZHORSxspire26syVC5uex4NWUwTL")]);
+      await Promise.all([["xml/xml", "KX/+LdYWr3JcKfT7HK55DC3oPVJwnJSympb1qoO14sxVDtDIg+xHPVLltqJEbitI"], ["javascript/javascript", "UEBcG5Bts/NmkO8UcF+Jq5qLb7Z1SVsz66bvds73oF8/I6p33YGu3l9bgAs27nNj"], ["css/css", "ZD4C1ohrucZOfP7+jQSuBELICO7Z73CFD5stbjic1D3DbZk88mqj3KsRjSml/NCK"], ["htmlmixed/htmlmixed", "0MH/N0DfWPIbCXDe9I7tmLw0dsJ4gKQUijwCcpaTgGxrTTrypsJwEOOqi5yhkQiK"], ["python/python", "HcVkwdWB4VAA451RvHXtgHgKx0HvmXKY5p1sOBHIK1IpkZJ4CnOzGULahXqEzcGX"], ["clike/clike", "txL4kxr802YbAaLy3urGcIEFkA7eI74BVEZ/82D6lVcn/Frj3tqKr7IGx72LSajO"], ["markdown/markdown", "+DgrmBJvzFFizEu8fQ9BvzcKDPhSyCyRuotcIQIwwtlN+3G+PEqcojPeRE9KhS7u"]].map(function (m) { return asset("mode/" + m[0] + ".js", m[1]); }));
+      return true;
+    } catch (e) { return false; } // falls back to a plain text box
+  })();
+}
+var MODES = { html: "htmlmixed", htm: "htmlmixed", css: "css", js: "javascript", mjs: "javascript", jsx: "javascript", ts: "text/typescript", tsx: "text/typescript", json: "application/json", py: "python", md: "markdown", c: "text/x-csrc", h: "text/x-csrc", cpp: "text/x-c++src", java: "text/x-java", cs: "text/x-csharp", xml: "xml", svg: "xml" };
+async function code(v, pid, bid) {
+  var list = await api("GET", "projects");
+  if (!list.length) return h("div", { class: "page" }, head("Code", "Write, save and compare code as a team."), h("div", { class: "empty" }, h("b", {}, "No projects yet"), "A project holds your files, every save of them, and as many variations as you want.", can("developer") && btn("New project", newProject, "main")));
+  if (!pid) return h("div", { class: "page" }, head("Code", "Work here is saved in the team hub. It doesn't change the live sites.", can("developer") && btn("New project", newProject, "main")), h("div", { class: "list" }, list.map(function (p) { return h("a", { class: "item", href: "#code/" + p.id }, h("span", { class: "grow" }, h("b", {}, p.name), h("br"), h("span", { class: "muted" }, p.about || "No description")), h("span", { class: "muted small" }, p.variations === 1 ? "Main only" : (p.variations - 1) + (p.variations === 2 ? " variation" : " variations")), h("span", { class: "muted small" }, p.saved ? "Saved " + ago(p.saved) : "Empty")); })));
+  var p = await api("GET", "projects/" + pid), br = p.branches.find(function (b) { return b.id === bid; }) || p.branches[0], fs = await api("GET", "branches/" + br.id + "/files"), kit = await editorKit();
+  var edits = can("developer") && (!br.is_main || can("admin")), cur = null, cm = null, peek = false;
+  var left = h("div", { class: "pane l" }), right = h("div", { class: "pane r" }), title = h("b", { class: "cut grow" }), box = h("div", { class: "edit" }), tools = h("div", { class: "row" });
+  var key = function (path) { return br.id + ":" + path; }, find = function (path) { return fs.find(function (f) { return f.path === path; }); };
+  var now = function () { var d = drafts.get(key(cur.path)); return d ? d.body : cur.body; };
+  function tree() {
+    fill(left, h("div", { class: "row" }, h("h2", { class: "grow" }, "Files"), edits && btn("New", newFile, "quiet")), fs.length ? fs.map(function (f) { return h("button", { class: "f" + (cur && f.path === cur.path ? " on" : ""), onclick: function () { open(f); } }, h("span", { class: "cut grow", title: f.path }, f.path), drafts.has(key(f.path)) && h("i", { class: "dot", title: "Not saved yet" })); }) : h("p", { class: "muted small", style: "padding:10px 8px" }, edits ? "Add a file, or bring in files from your computer." : "Nothing here yet."),
+      edits && h("label", { class: "btn quiet", style: "display:block;margin-top:8px;cursor:pointer" }, "Bring in files", h("input", { type: "file", multiple: true, style: "position:absolute;opacity:0;width:1px;height:1px", onchange: function (e) { bring([].slice.call(e.target.files)); e.target.value = ""; } })));
+  }
+  function changed(val) { if (!cur) return; var d = drafts.get(key(cur.path)); if (val === cur.body) drafts.delete(key(cur.path)); else drafts.set(key(cur.path), { body: val, base: d ? d.base : cur.id }); if (!!d !== drafts.has(key(cur.path))) { tree(); bar(); } }
+  function bar() {
+    fill(title, cur ? cur.path : "Pick a file"); fill(tools);
+    if (!cur) return;
+    var dirtyNow = drafts.has(key(cur.path)), web = /\.html?$/i.test(cur.path);
+    add(tools, [web && btn(peek ? "Edit" : "Preview", function () { peek = !peek; paint(); if (peek && drafts.has(key(cur.path))) toast("The preview shows the last save"); }, "quiet"), edits && btn("Delete", remove, "quiet bad"), edits && dirtyNow && btn("Undo changes", function () { drafts.delete(key(cur.path)); open(cur); }, "quiet"), edits && h("button", { class: "btn main", disabled: !dirtyNow, title: "Ctrl or Cmd + S", onclick: save }, dirtyNow ? "Save" : "Saved")]);
+  }
+  function paint() {
+    cm = null; fill(box); bar();
+    if (!cur) { add(box, h("p", { class: "muted", style: "padding:24px" }, fs.length ? "Pick a file on the left." : "This variation has no files yet.")); return; }
+    if (peek) { add(box, h("iframe", { class: "pv", title: "Preview", sandbox: "allow-scripts", src: "/preview/" + br.id + "/" + cur.path.split("/").map(encodeURIComponent).join("/") })); return; }
+    if (kit && window.CodeMirror) { cm = window.CodeMirror(box, { value: now(), mode: MODES[cur.path.split(".").pop().toLowerCase()] || null, lineNumbers: true, readOnly: !edits, indentUnit: 2, extraKeys: { Tab: function (c) { if (c.somethingSelected()) c.indentSelection("add"); else c.replaceSelection("  "); }, Esc: function (c) { c.getInputField().blur(); } }, screenReaderLabel: "Code editor, press Escape to leave" }); cm.on("change", function () { changed(cm.getValue()); }); }
+    else { var t = h("textarea", { class: "raw", spellcheck: "false", "aria-label": "Code editor", value: now() }); t.readOnly = !edits; t.addEventListener("input", function () { changed(t.value); }); add(box, t); }
+  }
+  function open(f) { cur = f; peek = false; tree(); paint(); past(); }
+  async function past() {
+    if (!cur) { fill(right, h("h2", {}, "Saves"), h("p", { class: "muted small" }, "Every save of a file is kept here.")); return; }
+    var at = cur, rows = await api("GET", "branches/" + br.id + "/history?path=" + encodeURIComponent(cur.path)); if (cur !== at) return;
+    fill(right, h("h2", {}, "Saves"), h("div", { class: "flow" }, rows.map(function (s, i) { return h("div", {}, h("b", {}, s.deleted ? "Deleted" : s.note || "Saved"), h("div", { class: "muted small" }, s.who + ", " + ago(s.at)), !s.deleted && (i > 0 || drafts.has(key(at.path))) && h("div", { class: "row" }, btn("Compare", async function () { var old = await api("GET", "saves/" + s.id); diffBox("Changes since this save", [[at.path, old.body, now()]]); }, "quiet"), edits && i > 0 && btn("Bring back", async function () { var old = await api("GET", "saves/" + s.id); drafts.set(key(at.path), { body: old.body, base: at.id }); if (old.body === at.body) drafts.delete(key(at.path)); open(at); toast("Brought back. Save to keep it."); }, "quiet"))); })));
+  }
+  async function reload(path) { fs = await api("GET", "branches/" + br.id + "/files"); if (view !== v) return; var f = find(path) || null; if (f) open(f); else { cur = null; tree(); paint(); past(); } }
+  async function save() {
+    if (!cur || !drafts.has(key(cur.path)) || v.saving) return;
+    var path = cur.path, d = drafts.get(key(path)), sent = d.body; v.saving = true;
+    try {
+      var r = await api("POST", "branches/" + br.id + "/save", { path: path, body: sent, base: d.base }), f = find(path);
+      f.body = sent; f.id = r.id; f.at = r.at;
+      var later = drafts.get(key(path)); if (later && later.body !== sent) later.base = r.id; else drafts.delete(key(path));
+      toast("Saved"); if (view === v) { tree(); bar(); past(); }
+    } catch (e) { if (e.status === 409) clash(path, sent); else toast(e.message, true); } finally { v.saving = false; }
+  }
+  async function clash(path, mine) {
+    var theirs = (await api("GET", "branches/" + br.id + "/files")).find(function (f) { return f.path === path; }), d;
+    d = show(h("dialog", { class: "wide" }, h("div", { class: "stack" }, h("h2", {}, theirs ? theirs.who + " saved this file while you were editing" : "Someone deleted this file while you were editing"), h("p", { class: "muted" }, "Red is their save, green is yours. Both stay in the list of saves."), diffView(theirs ? theirs.body : "", mine),
+      h("div", { class: "acts" }, btn("Keep editing", function () { d.close(); }), btn("Use theirs", async function () { drafts.delete(key(path)); d.close(); await reload(path); }), btn("Save mine on top", async function () { var r = await api("POST", "branches/" + br.id + "/save", { path: path, body: mine, base: theirs ? theirs.id : 0 }); drafts.delete(key(path)); d.close(); await reload(path); toast("Saved"); return r; }, "main")))));
+  }
+  function newFile() { return dialog("New file", [["path", "File name", { hint: "For example index.html or src/app.js" }]], "Create file", async function (x) { await api("POST", "branches/" + br.id + "/save", { path: x.path, body: "", note: "Created" }); await reload(x.path.trim().replace(/\\/g, "/").replace(/^\/+/, "")); }); }
+  function remove() { var f = cur; return confirmBox("Delete " + f.path + "?", "It leaves this variation only. Make a new file with the same name to see its old saves again.", "Delete file", async function () { await api("POST", "branches/" + br.id + "/save", { path: f.path, deleted: true, base: f.id }); drafts.delete(key(f.path)); await reload(""); toast("Deleted"); }); }
+  async function bring(picked) {
+    var n = 0, last = "";
+    for (var i = 0; i < picked.length; i++) {
+      var f = picked[i], had = find(f.name);
+      try { var t = new TextDecoder("utf-8", { fatal: true }).decode(await f.arrayBuffer()); if (t.indexOf(String.fromCharCode(0)) >= 0) throw new Error("x"); } catch (e) { toast(f.name + " isn't a text file. Put it in Files instead.", true); continue; }
+      try { await api("POST", "branches/" + br.id + "/save", { path: f.name, body: t, note: "Brought in from a computer", base: had ? had.id : 0 }); n++; last = f.name; } catch (e) { toast(f.name + ": " + e.message, true); }
+    }
+    if (n) { drafts.delete(key(last)); await reload(last); toast(n === 1 ? "1 file added" : n + " files added"); }
+  }
+  function leave(to) { go(to); }
+  var pSel = h("select", { "aria-label": "Project", onchange: function (e) { leave("code/" + e.target.value); } }, options(list.map(function (x) { return [x.id, x.name]; }), pid));
+  var bSel = h("select", { "aria-label": "Variation", onchange: function (e) { leave("code/" + pid + "/" + e.target.value); } }, options(p.branches.map(function (b) { return [b.id, b.name]; }), br.id));
+  v.save = save; v.on = function (m) { if (m.type === "code" && m.branch === br.id && m.by !== me.id) { toast(m.who + " saved " + m.path); var keepPath = cur ? cur.path : ""; if (!cur || !drafts.has(key(cur.path))) reload(keepPath); } };
+  v.after = function () { var first = fs.find(function (f) { return drafts.has(key(f.path)); }) || fs[0]; if (first) open(first); else { tree(); paint(); past(); } };
+  return h("div", { class: "code" }, h("div", { class: "bar" }, pSel, bSel, can("developer") && btn("New variation", function () { return dialog("New variation of " + br.name, [["name", "Name", { hint: "It starts as a copy of the saved files, so you can try things safely" }]], "Create variation", async function (x) { var r = await api("POST", "branches/" + br.id + "/copy", x); go("code/" + pid + "/" + r.id); }); }),
+    !br.is_main && btn("Compare with Main", async function () { var m = await api("GET", "branches/" + p.branches[0].id + "/files"), mine = await api("GET", "branches/" + br.id + "/files"), names = {}; m.forEach(function (f) { names[f.path] = [f.path, f.body, ""]; }); mine.forEach(function (f) { (names[f.path] = names[f.path] || [f.path, "", ""])[2] = f.body; }); diffBox(br.name + " compared with Main", Object.values(names).filter(function (x) { return x[1] !== x[2]; })); }),
+    !br.is_main && can("admin") && btn("Promote to Main", function () { return confirmBox("Promote " + br.name + " to Main?", "Main will match this variation's saved files. Main's earlier saves stay in its list, so you can bring them back.", "Promote to Main", async function () { var r = await api("POST", "branches/" + br.id + "/promote", {}); toast("Promoted to Main"); go("code/" + pid + "/" + r.main); }); }),
+    br.is_main && !edits && h("span", { class: "muted small" }, can("developer") ? "Main is protected. Make a variation to edit." : "View only"),
+    h("span", { class: "right row" }, btn("Download", function () { if (!fs.length) throw new Error("There are no files to download yet."); zip(p.name + " - " + br.name, fs); }, "quiet"), !br.is_main && can("developer") && btn("Delete variation", function () { return confirmBox("Delete " + br.name + "?", "This permanently deletes the variation and all of its saves.", "Delete variation", async function () { await api("DELETE", "branches/" + br.id); fs.forEach(function (f) { drafts.delete(key(f.path)); }); go("code/" + pid); }); }, "quiet bad"), br.is_main && can("admin") && btn("Delete project", function () { return confirmBox("Delete " + p.name + "?", "This permanently deletes the project, its variations and every save.", "Delete project", async function () { await api("DELETE", "projects/" + pid); drafts.clear(); go("code"); }); }, "quiet bad"))),
+    h("div", { class: "work" }, left, h("div", { class: "ed" }, h("div", { class: "bar" }, title, tools), box), right));
+}
+function diffLines(a, b) {
+  var A = a.split("\n"), B = b.split("\n"), s = 0, i, j;
+  while (s < A.length && s < B.length && A[s] === B[s]) s++;
+  var e = 0; while (e < A.length - s && e < B.length - s && A[A.length - 1 - e] === B[B.length - 1 - e]) e++;
+  var x = A.slice(s, A.length - e), y = B.slice(s, B.length - e), out = A.slice(0, s).map(function (l) { return [" ", l]; });
+  if (x.length * y.length > 4e6) { x.forEach(function (l) { out.push(["-", l]); }); y.forEach(function (l) { out.push(["+", l]); }); }
+  else {
+    var W = y.length + 1, T = new Uint32Array((x.length + 1) * W);
+    for (i = x.length - 1; i >= 0; i--) for (j = y.length - 1; j >= 0; j--) T[i * W + j] = x[i] === y[j] ? T[(i + 1) * W + j + 1] + 1 : Math.max(T[(i + 1) * W + j], T[i * W + j + 1]);
+    for (i = j = 0; i < x.length || j < y.length;) { if (i < x.length && j < y.length && x[i] === y[j]) { out.push([" ", x[i]]); i++; j++; } else if (j >= y.length || (i < x.length && T[(i + 1) * W + j] >= T[i * W + j + 1])) out.push(["-", x[i++]]); else out.push(["+", y[j++]]); }
+  }
+  return out.concat(A.slice(A.length - e).map(function (l) { return [" ", l]; }));
+}
+function diffView(a, b) {
+  var d = a === b ? [] : diffLines(a, b), el = h("div", { class: "diff" }), skip = 0, shown = 0;
+  d.forEach(function (l, i) {
+    var near = false; for (var k = Math.max(0, i - 3); k <= Math.min(d.length - 1, i + 3); k++) if (d[k][0] !== " ") near = true;
+    if (!near || shown > 4000) { skip++; return; }
+    if (skip) { el.append(h("div", { class: "s" }, skip + " lines not shown")); skip = 0; }
+    shown++; el.append(h("div", { class: l[0] === "+" ? "a" : l[0] === "-" ? "d" : "" }, l[0] + " " + l[1]));
+  });
+  if (skip && shown) el.append(h("div", { class: "s" }, skip + " lines not shown"));
+  if (!d.length) el.append(h("div", { class: "s" }, "No differences"));
+  return el;
+}
+function diffBox(t, files) { return show(h("dialog", { class: "wide" }, h("div", { class: "stack" }, h("h2", {}, t), h("p", { class: "muted" }, files.length ? "Green lines were added. Red lines were removed." : "They're the same."), files.map(function (f) { return [h("b", {}, f[0]), diffView(f[1], f[2])]; }), h("div", { class: "acts" }, h("button", { class: "btn", onclick: function (e) { e.target.closest("dialog").close(); } }, "Close"))))); }
+function saveAs(name, blob) { var a = h("a", { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000); }
+function zip(name, fs) { // a plain, uncompressed zip
+  var tab = [], enc = new TextEncoder(), parts = [], dir = [], at = 0, n, k, c;
+  for (n = 0; n < 256; n++) { c = n; for (k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; tab[n] = c >>> 0; }
+  function rec(sig, list) { var b = new DataView(new ArrayBuffer(4 + list.reduce(function (s, x) { return s + x[1]; }, 0))), o = 4; b.setUint32(0, sig, true); list.forEach(function (x) { if (x[1] === 2) b.setUint16(o, x[0], true); else b.setUint32(o, x[0], true); o += x[1]; }); return new Uint8Array(b.buffer); }
+  fs.forEach(function (f) {
+    var nm = enc.encode(f.path), d = enc.encode(f.body), crc = -1; for (var i = 0; i < d.length; i++) crc = (crc >>> 8) ^ tab[(crc ^ d[i]) & 255]; crc = (crc ^ -1) >>> 0;
+    var common = [[20, 2], [0x800, 2], [0, 2], [0, 2], [0x5c21, 2], [crc, 4], [d.length, 4], [d.length, 4], [nm.length, 2], [0, 2]];
+    var l = rec(0x04034b50, common); parts.push(l, nm, d);
+    dir.push(rec(0x02014b50, [[20, 2]].concat(common, [[0, 2], [0, 2], [0, 2], [0, 4], [at, 4]])), nm); at += l.length + nm.length + d.length;
+  });
+  var dl = dir.reduce(function (s, x) { return s + x.length; }, 0);
+  saveAs(name.replace(/[^\w .-]+/g, "") + ".zip", new Blob(parts.concat(dir, [rec(0x06054b50, [[0, 2], [0, 2], [fs.length, 2], [fs.length, 2], [dl, 4], [at, 4], [0, 2]])]), { type: "application/zip" }));
+}
+
+// ---------- chat ----------
+function rich(s) { // text between triple backticks is shown as code
+  var tick = String.fromCharCode(96, 96, 96);
+  return s.split(tick).map(function (t, i) { return i % 2 ? h("pre", {}, t.replace(/^\w*\n/, "").replace(/\n$/, "")) : t.trim() ? h("p", {}, t.trim()) : null; });
+}
+async function chat(v, id) {
+  var chans = await api("GET", "channels"), ch = chans.find(function (c) { return c.id === id; }) || chans[0], msgs = await api("GET", "channels/" + ch.id), seen = new Set();
+  v.channel = ch.id; unread.delete(ch.id);
+  var box = h("div", { class: "msgs", "aria-live": "polite" }), say = h("textarea", { placeholder: "Message " + ch.name, "aria-label": "Message", onkeydown: function (e) { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } }, oninput: function () { say.style.height = "42px"; say.style.height = Math.min(200, say.scrollHeight + 2) + "px"; } });
+  function row(m) { seen.add(m.id); return h("div", { class: "msg", "data-m": m.id }, h("div", { class: "row" }, h("b", {}, m.who), h("span", { class: "muted small" }, ago(m.at)), (m.user_id === me.id || can("admin")) && btn("Delete", async function () { await api("DELETE", "messages/" + m.id); }, "quiet del small")), rich(m.body)); }
+  function put(m) { if (seen.has(m.id)) return; var low = box.scrollHeight - box.scrollTop - box.clientHeight < 120; var e = box.querySelector(".empty"); if (e) e.remove(); box.append(row(m)); if (low || m.user_id === me.id) box.scrollTop = box.scrollHeight; }
+  async function send() { var t = say.value; if (!t.trim() || v.sending) return; v.sending = true; try { var m = await api("POST", "channels/" + ch.id, { body: t }); if (say.value === t) say.value = ""; say.style.height = "42px"; put(m); } catch (e) { toast(e.message, true); } finally { v.sending = false; } }
+  v.on = function (m) { if (m.type === "message" && m.message.channel_id === ch.id) put(m.message); if (m.type === "unmessage") { var e = box.querySelector('[data-m="' + m.id + '"]'); if (e) e.remove(); } if (m.type === "channels") side(); };
+  v.again = async function () { (await api("GET", "channels/" + ch.id)).forEach(put); };
+  v.after = function () { box.scrollTop = box.scrollHeight; say.focus(); marks(); };
+  if (msgs.length === 60) add(box, h("div", {}, h("button", { class: "btn", onclick: async function (e) { var b = e.currentTarget; b.disabled = true; try { var more = await api("GET", "channels/" + ch.id + "?before=" + msgs[0].id), was = box.scrollHeight; b.parentNode.after.apply(b.parentNode, more.map(row)); msgs = more.concat(msgs); box.scrollTop += box.scrollHeight - was; if (more.length < 60) b.remove(); } catch (x) { toast(x.message, true); } b.disabled = false; } }, "Show earlier messages")));
+  if (msgs.length) add(box, msgs.map(row)); else add(box, h("div", { class: "empty" }, h("b", {}, "Start the conversation in " + ch.name), "Put three backticks before and after code to keep its formatting."));
+  var left = h("div", { class: "pane l" });
+  async function side(first) { if (!first) chans = await api("GET", "channels"); fill(left, h("div", { class: "row" }, h("h2", { class: "grow" }, "Channels"), can("developer") && btn("New", function () { return dialog("New channel", [["name", "Channel name"]], "Create channel", async function (x) { var r = await api("POST", "channels", x); go("chat/" + r.id); }); }, "quiet")), chans.map(function (c) { return h("button", { class: "f" + (c.id === ch.id ? " on" : ""), "data-ch": c.id, onclick: function () { go("chat/" + c.id); } }, c.name); })); marks(); }
+  side(true);
+  return h("div", { class: "chat" }, left, h("div", { class: "talk" }, box, h("div", { class: "say" }, say, h("button", { class: "btn main", onclick: send }, "Send"))));
+}
+
+// ---------- files ----------
+async function files(v) {
+  var d = await api("GET", "files"), folder = null, jobs = h("div", { class: "stack" }), list = h("div", { class: "list" }), pick = h("input", { type: "file", multiple: true, hidden: "", onchange: function () { upload([].slice.call(pick.files)); pick.value = ""; } });
+  var into = h("input", { placeholder: "Folder (optional)", "aria-label": "Folder", list: "folders", maxlength: 60 }), names = h("datalist", { id: "folders" }), filter = h("select", { "aria-label": "Show folder", onchange: function () { folder = filter.value === "*" ? null : filter.value.slice(1); draw(); } }), used = h("p", { class: "muted small" });
+  function draw() {
+    var fs = Array.from(new Set(d.files.map(function (f) { return f.folder; }))).sort();
+    fill(names, fs.filter(Boolean).map(function (f) { return h("option", { value: f }); })); fill(filter, options([["*", "All folders"]].concat(fs.map(function (f) { return ["/" + f, f || "No folder"]; })), folder === null ? "*" : "/" + folder)); used.textContent = size(d.used) + " of " + size(d.limit) + " used";
+    var show = d.files.filter(function (f) { return folder === null || f.folder === folder; });
+    fill(list, show.length ? show.map(function (f) { return h("div", { class: "item" }, h("span", { class: "grow" }, h("b", { class: "cut", style: "display:block" }, f.name), h("span", { class: "muted small" }, (f.folder ? f.folder + ", " : "") + size(f.size) + ", added by " + f.who + " " + ago(f.at))), h("a", { class: "btn", href: "/api/files/" + f.id + "/download", download: f.name, style: "text-decoration:none;color:inherit" }, "Download"), (f.user_id === me.id ? can("developer") : can("admin")) && btn("Delete", function () { return confirmBox("Delete " + f.name + "?", "This permanently deletes it for everyone.", "Delete file", async function () { await api("DELETE", "files/" + f.id); await again(); }); }, "quiet bad")); }) : h("p", { class: "item muted" }, "No files here yet."));
+  }
+  async function again() { d = await api("GET", "files"); draw(); }
+  async function upload(fs) { var dir = into.value; for (var i = 0; i < fs.length; i++) await sendFile(fs[i], dir); if (view === v) await again(); }
+  async function sendFile(f, dir) {
+    var bar = h("i", { style: "width:0" }), note = h("span", { class: "muted small" }, "Starting"), stop = false, job = h("div", {}, h("div", { class: "row" }, h("b", { class: "grow cut" }, f.name), note, h("button", { class: "btn quiet", onclick: function () { stop = true; if (done) job.remove(); } }, "Cancel")), h("div", { class: "meter" }, bar)), up = null, done = false;
+    jobs.append(job); uploads++;
+    try {
+      up = await api("POST", "files", { name: f.name, folder: dir, size: f.size, type: f.type });
+      var parts = [], total = Math.ceil(f.size / up.part);
+      for (var n = 1; n <= total; n++) {
+        var piece = f.slice((n - 1) * up.part, n * up.part), r = null;
+        for (var t = 0; t < 3 && !r; t++) { if (stop) throw new Error("Cancelled"); try { var x = await fetch("/api/files/" + up.id + "/part/" + n, { method: "PUT", body: piece }); if (x.ok) r = await x.json(); else if (x.status < 500) { t = 3; throw new Error((await x.json()).error); } } catch (e) { if (t >= 2) throw e; } if (!r) await new Promise(function (z) { setTimeout(z, 1000 * (t + 1)); }); }
+        if (!r) throw new Error("The upload was interrupted. Try again.");
+        parts.push(r); bar.style.width = Math.round(100 * n / total) + "%"; note.textContent = Math.round(100 * n / total) + "%";
+      }
+      await api("POST", "files/" + up.id + "/finish", { parts: parts }); job.remove(); toast(f.name + " added");
+    } catch (e) { if (up) api("DELETE", "files/" + up.id).catch(function () {}); if (stop) job.remove(); else { fill(note, h("span", { class: "err" }, e.message)); job.querySelector("button").textContent = "Dismiss"; } }
+    done = true; uploads--;
+  }
+  var drop = h("div", { class: "drop", ondragover: function (e) { e.preventDefault(); drop.classList.add("over"); }, ondragleave: function () { drop.classList.remove("over"); }, ondrop: function (e) { e.preventDefault(); drop.classList.remove("over"); upload([].slice.call(e.dataTransfer.files)); } }, h("b", {}, "Drop files here"), h("p", { class: "muted" }, "Code, documents, training data or model weights, up to 2 GB each"), h("div", { class: "row" }, into, btn("Choose files", function () { pick.click(); }, "main")), pick, names);
+  draw(); v.on = function (m) { if (m.type === "activity") again(); };
+  return h("div", { class: "page" }, head("Files", "Shared with everyone on the team."), can("developer") && drop, jobs, h("div", { class: "row" }, filter, h("span", { class: "right" }, used)), list);
+}
+var uploads = 0;
+
+// ---------- models ----------
+async function newModel() {
+  var m = await api("GET", "models");
+  return dialog("Add a model", [["name", "Model name"], ["about", "What is it for?", { optional: true }], ["base", "Base model", { options: m.bases.map(function (b) { return [b.id, b.label]; }), hint: "The model it's built on. You can change it in a later version." }], ["prompt", "Instructions", { type: "long", optional: true, hint: "How it should act, what it knows, how it should answer" }]], "Add model", async function (x) { var r = await api("POST", "models", x); go("models/" + r.id); });
+}
+async function models(v, id) {
+  var all = await api("GET", "models");
+  if (id) return model(v, id, all);
+  return h("div", { class: "page" }, head("Models", "Add models, train new versions and test them side by side.", can("developer") && btn("Add model", newModel, "main")),
+    all.models.length ? h("div", { class: "list" }, all.models.map(function (m) { return h("a", { class: "item", href: "#models/" + m.id }, h("span", { class: "grow" }, h("b", {}, m.name), h("br"), h("span", { class: "muted" }, m.about || "No description")), m.approved && h("span", { class: "tag ok" }, "Version " + m.approved + " approved"), h("span", { class: "muted small" }, m.versions + (m.versions === 1 ? " version" : " versions"))); })) : h("div", { class: "empty" }, h("b", {}, "No models yet"), "Pick a base model, give it instructions, then train it with example questions and answers."),
+    h("div", { class: "head" }, h("div", {}, h("h2", {}, "Training data"), h("p", { class: "muted" }, "Questions paired with the answers you want.")), can("developer") && btn("New training data", function () { return dialog("New training data", [["name", "Name"]], "Create", async function (x) { var r = await api("POST", "datasets", x); data(r.id); }); })),
+    h("div", { class: "list" }, all.datasets.length ? all.datasets.map(function (d) { return h("button", { class: "item", style: "width:100%;border-width:0 0 1px;background:none;text-align:left;cursor:pointer", onclick: function () { data(d.id).catch(function (e) { toast(e.message, true); }); } }, h("b", { class: "grow" }, d.name), h("span", { class: "muted small" }, d.pairs + " pairs")); }) : h("p", { class: "item muted" }, "None yet.")));
+}
+function readPairs(name, t) {
+  var out = [], q = ["q", "question", "prompt", "input", "instruction"], a = ["a", "answer", "response", "output", "completion"];
+  function take(o) { if (o && Array.isArray(o.messages)) { var u = o.messages.find(function (m) { return m.role === "user"; }), r = o.messages.find(function (m) { return m.role === "assistant"; }); if (u && r) out.push({ q: u.content, a: r.content }); return; } var low = {}; Object.keys(o || {}).forEach(function (k) { low[k.toLowerCase().trim()] = o[k]; }); var x = q.find(function (k) { return low[k]; }), y = a.find(function (k) { return low[k]; }); if (x && y) out.push({ q: String(low[x]), a: String(low[y]) }); }
+  if (/\.csv$/i.test(name)) {
+    var rows = [[""]], inq = false; t = t.replace(/^﻿/, "");
+    for (var i = 0; i < t.length; i++) { var c = t[i], r = rows[rows.length - 1]; if (inq) { if (c === '"' && t[i + 1] === '"') { r[r.length - 1] += '"'; i++; } else if (c === '"') inq = false; else r[r.length - 1] += c; } else if (c === '"') inq = true; else if (c === ",") r.push(""); else if (c === "\n") rows.push([""]); else if (c !== "\r") r[r.length - 1] += c; }
+    var hd = rows.shift(); rows.forEach(function (r) { var o = {}; hd.forEach(function (k, j) { o[k] = r[j]; }); take(o); });
+  } else { var whole = null; try { whole = JSON.parse(t); } catch (e) {} if (Array.isArray(whole)) whole.forEach(take); else if (whole) take(whole); else t.split("\n").forEach(function (l) { if (l.trim()) try { take(JSON.parse(l)); } catch (e) {} }); }
+  if (!out.length) throw new Error("No pairs found. Use a CSV with question and answer columns, or a JSON or JSONL file with the same names.");
+  return out;
+}
+async function data(id) {
+  var d = await api("GET", "datasets/" + id), q = h("textarea", { "aria-label": "Question", placeholder: "Question" }), a = h("textarea", { "aria-label": "Answer", placeholder: "The answer you want" }), list = h("div", { class: "list", style: "max-height:36vh;overflow:auto" }), count = h("span", { class: "muted" });
+  async function again() { d = await api("GET", "datasets/" + id); draw(); }
+  function draw() { count.textContent = d.count + " of 5,000 pairs"; fill(list, d.pairs.length ? d.pairs.map(one) : h("p", { class: "item muted" }, "Add at least 5 pairs to train with.")); if (d.pairs.length === 100) more(d.pairs[99].id); }
+  function more(last) { var b = btn("Show more", async function () { var r = await api("GET", "datasets/" + id + "?before=" + last); b.remove(); list.append.apply(list, r.pairs.map(one)); if (r.pairs.length === 100) more(r.pairs[99].id); }); list.append(b); }
+  function one(p) { return h("div", { class: "item" }, h("span", { class: "grow" }, h("b", { class: "cut", style: "display:block" }, p.q), h("span", { class: "muted cut", style: "display:block" }, p.a)), can("developer") && btn("Edit", function () { return dialog("Edit pair", [["q", "Question", { type: "long", value: p.q }], ["a", "Answer", { type: "long", value: p.a }]], "Save", async function (x) { await api("PATCH", "pairs/" + p.id, x); await again(); }); }, "quiet"), can("developer") && btn("Remove", async function () { await api("DELETE", "pairs/" + p.id); await again(); }, "quiet")); }
+  var up = h("input", { type: "file", accept: ".csv,.json,.jsonl", hidden: "", onchange: async function () { var f = up.files[0]; up.value = ""; if (!f) return; try { var r = await api("POST", "datasets/" + id + "/pairs", { pairs: readPairs(f.name, await f.text()) }); toast(r.added + " pairs added"); await again(); } catch (e) { toast(e.message, true); } } }), box;
+  draw();
+  box = show(h("dialog", { class: "wide" }, h("div", { class: "stack" }, h("div", { class: "row" }, h("h2", { class: "grow" }, d.name), count), can("developer") && h("div", { class: "cols" }, q, a), can("developer") && h("div", { class: "row" }, btn("Add pair", async function () { await api("POST", "datasets/" + id + "/pairs", { pairs: [{ q: q.value, a: a.value }] }); q.value = a.value = ""; q.focus(); await again(); }, "main"), btn("Upload pairs", function () { up.click(); }), up, h("span", { class: "muted small" }, "CSV, JSON or JSONL")), list,
+    h("div", { class: "acts" }, can("admin") && btn("Delete training data", function () { box.close(); return confirmBox("Delete " + d.name + "?", "Versions already trained with it keep what they learned.", "Delete training data", async function () { await api("DELETE", "datasets/" + id); route(); }); }, "quiet bad"), h("a", { class: "btn", href: "/api/datasets/" + id + "/download", style: "text-decoration:none;color:inherit" }, "Download"), h("button", { class: "btn", onclick: function () { box.close(); } }, "Done")))));
+  box.addEventListener("close", function () { if (location.hash === "#models") route(); });
+}
+async function model(v, id, all) {
+  var m = await api("GET", "models/" + id), tab = v.tab || "Test", body = h("div", { class: "stack" }), tabs = h("div", { class: "tabs" });
+  var ver = m.versions.map(function (x) { return [x.id, "Version " + x.num + (x.id === m.approved ? " (approved)" : "")]; }), label = function (b) { var x = all.bases.find(function (y) { return y.id === b; }); return x ? x.label : b; };
+  function turn(t) { tab = t; fill(tabs, ["Test", "Train", "Versions", "Results"].map(function (n) { return h("button", { class: n === t ? "on" : "", onclick: function () { turn(n); } }, n); })); fill(body, { Test: test, Train: train, Versions: versions, Results: results }[t]()); }
+  async function again(t) { m = await api("GET", "models/" + id); ver = m.versions.map(function (x) { return [x.id, "Version " + x.num + (x.id === m.approved ? " (approved)" : "")]; }); if (view === v) turn(t || tab); }
+  function test() {
+    if (!can("developer")) return h("p", { class: "muted" }, "Your account is view-only, so testing is turned off.");
+    var a = h("select", { "aria-label": "Version" }, options(ver, m.approved || m.versions[0].id)), b = h("select", { "aria-label": "Compare with" }, options([["", "No comparison"]].concat(ver), "")), log = h("div", { class: "stack" }), say = h("textarea", { "aria-label": "Message", placeholder: "Ask it something", onkeydown: function (e) { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); go1.click(); } } }), past = {};
+    function wipe() { past = {}; fill(log); } a.onchange = b.onchange = wipe;
+    var go1 = btn("Send", async function () {
+      var t = say.value.trim(); if (!t) return; say.value = ""; var ids = [a.value]; if (b.value && b.value !== a.value) ids.push(b.value);
+      var row = h("div", { class: "cols" }); log.append(h("div", { class: "ans me" }, t), row);
+      await Promise.all(ids.map(async function (x) { var out = h("div", { class: "ans" }, "Thinking"), n = m.versions.find(function (y) { return String(y.id) === x; }).num, list = (past[x] || []).concat([{ role: "user", content: t }]); row.append(h("div", { class: "stack", style: "gap:5px;align-content:start" }, ids.length > 1 && h("b", { class: "small" }, "Version " + n), out)); try { var r = await api("POST", "versions/" + x + "/ask", { messages: list }); fill(out, rich(r.answer), r.examples > 0 && h("p", { class: "muted small", style: "margin-top:8px" }, "Used " + r.examples + (r.examples === 1 ? " training example" : " training examples"))); past[x] = list.concat([{ role: "assistant", content: r.answer.slice(0, 6000) }]); } catch (e) { fill(out, h("span", { class: "err" }, e.message)); } }));
+      say.focus();
+    }, "main");
+    return [h("div", { class: "row" }, a, "compared with", b, btn("Clear", wipe, "quiet")), log, say, h("div", { class: "row" }, go1)];
+  }
+  function train() {
+    if (!can("developer")) return h("p", { class: "muted" }, "Your account is view-only, so training is turned off.");
+    if (!all.datasets.length) return h("div", { class: "empty" }, h("b", {}, "Add training data first"), "Training uses pairs of questions and the answers you want.", btn("Go to training data", function () { go("models"); }, "main"));
+    var f = h("select", {}, options(ver, m.versions[0].id)), d = h("select", {}, options(all.datasets.map(function (x) { return [x.id, x.name + " (" + x.pairs + " pairs)"]; })));
+    function begin(kind) { return async function () { var r = await api("POST", "runs", { kind: kind, version: +f.value, dataset: +d.value }); await again("Results"); watch(r.id); }; }
+    return h("div", { class: "stack", style: "max-width:560px;gap:18px" }, h("label", {}, "Start from", f), h("label", {}, "Training data", d), h("div", { class: "row" }, btn("Train new version", begin("train"), "main"), btn("Only test this version", begin("test"))),
+      h("p", { class: "muted" }, "Training saves a new version that looks up your approved answers before it replies. One in five pairs is held back to check whether it really improved. It doesn't retrain the model's weights, which needs a GPU. For that, download the training data, fine-tune elsewhere, then attach the weights file to a version."));
+  }
+  function versionForm(x) {
+    return api("GET", "files").then(function (fl) { return dialog("New version from version " + x.num, [["base", "Base model", { options: all.bases.map(function (b) { return [b.id, b.label]; }), value: x.base }], ["prompt", "Instructions", { type: "long", value: x.prompt, optional: true }], ["temperature", "Creativity", { value: String(x.temperature), hint: "0 is steady, 1 is most varied" }], ["weights_file", "Weights file", { options: [["", "None"]].concat(fl.files.map(function (q) { return [q.id, q.name]; })), value: x.weights_file || "", hint: "Kept with this version for reference. Tests here run on the base model." }], ["notes", "What changed?", { optional: true }]], "Save version", async function (n) { n.from = x.id; var r = await api("POST", "models/" + id + "/versions", n); toast("Version " + r.num + " saved"); await again(); }); });
+  }
+  function versions() { return h("div", { class: "flow", style: "margin:6px 0" }, m.versions.map(function (x) { return h("div", { class: "stack", style: "gap:4px" }, h("div", { class: "row", style: "margin:0;gap:8px" }, h("b", {}, "Version " + x.num), x.id === m.approved && h("span", { class: "tag ok" }, "Approved"), h("span", { class: "muted small" }, x.who + ", " + ago(x.at))), x.notes && h("p", {}, x.notes), h("p", { class: "muted small" }, label(x.base) + ", creativity " + x.temperature + (x.examples ? ", " + x.examples + " training examples" : "") + (x.weights ? ", weights: " + x.weights : "")), x.prompt && h("details", {}, h("summary", { class: "muted small" }, "Instructions"), h("p", { style: "white-space:pre-wrap" }, x.prompt)), h("div", { class: "row" }, can("developer") && btn("Update", function () { return versionForm(x); }, "quiet"), can("admin") && x.id !== m.approved && btn("Approve", async function () { await api("POST", "models/" + id + "/approve", { version: x.id }); toast("Version " + x.num + " approved"); await again(); }, "quiet"))); })); }
+  function results() { return m.runs.length ? h("div", { class: "list" }, m.runs.map(function (r) { return h("button", { class: "item", style: "width:100%;border-width:0 0 1px;background:none;text-align:left;cursor:pointer", onclick: function () { watch(r.id); } }, h("span", { class: "grow" }, h("b", {}, r.kind === "train" ? "Trained version " + r.num + " from version " + r.before_num : "Tested version " + r.num), h("br"), h("span", { class: "muted small" }, (r.dataset || "Deleted training data") + ", " + r.who + ", " + ago(r.at))), r.finished ? h("b", {}, (r.kind === "train" ? r.before_score + "% to " : "") + r.score + "%") : h("span", { class: "tag" }, "Not finished")); })) : h("p", { class: "muted" }, "Training and test results show up here."); }
+  async function watch(rid) {
+    var box = h("div", { class: "stack" }), open = true, d = show(h("dialog", { class: "wide" }, box)); d.addEventListener("close", function () { open = false; again(); });
+    var avg = function (r, x) { var s = r.items.filter(function (i) { return i.version_id === x && i.score !== null; }); return s.length ? Math.round(s.reduce(function (a, i) { return a + i.score; }, 0) / s.length) + "%" : "-"; };
+    function draw(r, err) {
+      var done = r.items.filter(function (i) { return i.score !== null; }).length, qs = {}; r.items.forEach(function (i) { (qs[i.q] = qs[i.q] || { e: i.expected })[i.version_id] = i; });
+      fill(box, h("h2", {}, r.kind === "train" ? "Training version " + r.num : "Testing version " + r.num), !r.finished && h("div", { class: "meter" }, h("i", { style: "width:" + 100 * done / r.items.length + "%" })), h("p", { class: err ? "err" : "muted" }, err || (r.finished ? "Match shows how closely each answer's wording follows the one you wanted. Read the answers too, since a good answer can use different words." : "Checked " + done + " of " + r.items.length + " answers. Keep this open until it finishes.")),
+        h("div", { class: "cols" }, r.before_id && h("div", {}, h("div", { class: "score" }, avg(r, r.before_id)), "Version " + r.before_num + " match"), h("div", {}, h("div", { class: "score" }, avg(r, r.version_id)), "Version " + r.num + " match")),
+        Object.keys(qs).map(function (q) { var x = qs[q]; return h("details", {}, h("summary", {}, q.slice(0, 140)), h("div", { class: "cols", style: "margin-top:8px" }, h("div", { class: "ans" }, h("b", {}, "Wanted"), "\n" + x.e), r.before_id && h("div", { class: "ans" }, h("b", {}, "Version " + r.before_num), "\n" + (x[r.before_id] && x[r.before_id].answer || "Waiting")), h("div", { class: "ans" }, h("b", {}, "Version " + r.num), "\n" + (x[r.version_id] && x[r.version_id].answer || "Waiting")))); }),
+        h("div", { class: "acts" }, err && btn("Continue", function () { loop(); }, "main"), h("button", { class: "btn", onclick: function () { d.close(); } }, "Close")));
+    }
+    async function loop() { var r = await api("GET", "runs/" + rid); draw(r); if (!can("developer")) return; while (open && !r.finished) { try { var s = await api("POST", "runs/" + rid + "/step", {}); if (s.waiting) await new Promise(function (z) { setTimeout(z, 3000); }); r = await api("GET", "runs/" + rid); draw(r); } catch (e) { return draw(r, e.message); } } }
+    loop().catch(function (e) { toast(e.message, true); });
+  }
+  turn(tab);
+  return h("div", { class: "page" }, head(m.name, m.about || "No description", h("a", { class: "btn", href: "#models", style: "text-decoration:none;color:inherit" }, "All models"), can("developer") && btn("Update model", function () { return versionForm(m.versions[0]); }, "main"), can("admin") && btn("Delete", function () { return confirmBox("Delete " + m.name + "?", "This permanently deletes the model, its versions and its results.", "Delete model", async function () { await api("DELETE", "models/" + id); go("models"); }); }, "quiet bad")), tabs, body);
+}
+
+// ---------- people ----------
+var ROLES = { viewer: "Viewer: can look, chat and move their tasks", developer: "Developer: code, files, models and tasks", admin: "Admin: also manages staff and posts announcements" };
+var peopleQ = "", peopleDept = "";
+async function team(v, focus) {
+  var d = await api("GET", "team"), give = ["viewer", "developer"].concat(me.role === "owner" ? ["admin"] : []).map(function (r) { return [r, ROLES[r]]; }), R = { viewer: 0, developer: 1, admin: 2, owner: 3 };
+  peopleCache = d.people.filter(function (p) { return p.active; });
+  function invite() { return dialog("Invite someone", [["email", "Their email", { type: "email" }], ["role", "Role", { options: give, value: "developer" }]], "Create invite link", async function (x) { var r = await api("POST", "team/invite", x); route(); return linkBox("Send this link to " + x.email, "It works once and lasts 7 days. Only share it with them, because it sets up their account.", r.link); }); }
+  function create() {
+    var f = [["name", "Their name"], ["email", "Their email", { type: "email" }], ["title", "Job title", { optional: true }], ["dept", "Department", { optional: true }], ["role", "Role", { options: give, value: "developer" }]];
+    if (me.role === "owner") f.push(["data", "Novion data", { options: [["", "No access"], ["1", "Can manage the library and shared data"]], hint: "You can change this any time" }]);
+    return dialog("Set up an account", f, "Create account", async function (x) {
+      var r = await api("POST", "team/create", x), u = (await api("GET", "team")).people.find(function (p) { return p.email === x.email.trim().toLowerCase(); });
+      if (u && (x.title || x.dept)) await api("PATCH", "people/" + u.id, { title: x.title, dept: x.dept });
+      route(); var t = "Sign in at " + location.origin + "\nEmail: " + x.email + "\nTemporary password: " + r.password;
+      return h("div", { class: "stack" }, h("h2", {}, x.name + "'s account is ready"), h("p", { class: "muted" }, "Send them these details. The password is only shown here once, works for 7 days, and they'll choose their own when they first sign in."), h("p", { class: "ans" }, t), h("div", { class: "acts" }, btn("Copy details", async function () { await navigator.clipboard.writeText(t); toast("Copied"); }, "main"), h("button", { class: "btn", onclick: function (e) { e.target.closest("dialog").close(); } }, "Done")));
+    });
+  }
+  function manage(p) {
+    var edit = p.id !== me.id && R[p.role] < R[me.role], err = h("p", { class: "err", role: "alert" }), d;
+    var title = h("input", { value: p.title || "", maxlength: 80 }), dept = h("input", { value: p.dept || "", maxlength: 60 }), role = edit && p.active ? h("select", {}, options(give.map(function (g) { return [g[0], cap(g[0])]; }), p.role)) : null;
+    var data = me.role === "owner" && edit && p.active ? h("input", { type: "checkbox", style: "width:auto", checked: !!p.data }) : null;
+    d = show(h("dialog", {}, h("form", { onsubmit: async function (ev) {
+      ev.preventDefault(); err.textContent = "";
+      try { await api("PATCH", "people/" + p.id, { title: title.value, dept: dept.value }); var ch = {}; if (role && role.value !== p.role) ch.role = role.value; if (data && data.checked !== !!p.data) ch.data = data.checked; if (Object.keys(ch).length) await api("PATCH", "team/" + p.id, ch); d.close(); toast("Saved"); route(); } catch (e) { err.textContent = e.message; }
+    } }, h("div", { class: "row" }, avatar(p), h("span", { class: "grow" }, h("h2", {}, p.name), h("small", { class: "muted" }, p.email))),
+      h("label", {}, "Job title", title), h("label", {}, "Department", dept), role && h("label", {}, "Role", role), data && h("label", { class: "check" }, data, "Can open Novion data"), err,
+      h("div", { class: "acts" }, edit && p.active && btn("Reset password", async function () { var r = await api("POST", "team/" + p.id + "/reset", {}); fill(d, linkBox("Send this link to " + p.name, "It works once and lasts 24 hours.", r.link)); }, "quiet"),
+        edit && btn(p.active ? "Remove access" : "Restore access", p.active ? function () { d.close(); return confirmBox("Remove " + p.name + "'s access?", "They're signed out right away. Their work stays here.", "Remove access", async function () { await api("PATCH", "team/" + p.id, { active: false }); route(); }); } : async function () { await api("PATCH", "team/" + p.id, { active: true }); d.close(); route(); }, "quiet" + (p.active ? " bad" : "")),
+        h("span", { class: "grow" }), h("button", { class: "btn", type: "button", onclick: function () { d.close(); } }, "Cancel"), h("button", { class: "btn main" }, "Save")))));
+  }
+  function card(p) {
+    var c = h("article", { class: "panel pcard" + (p.id === focus ? " focus" : ""), id: "p-" + p.id }, h("div", { class: "row" }, h("span", { class: "avwrap" }, avatar(p, true), isOnline(p.id) && h("i", { class: "dot live", title: "Online" })), h("span", { class: "grow" }, h("b", {}, p.name, p.id === me.id ? h("small", { class: "muted" }, " (you)") : null), h("small", { class: "muted" }, p.title || "No job title yet"), p.dept ? h("small", { class: "muted" }, p.dept) : null), h("span", { class: "tag" + (p.role === "owner" || p.role === "admin" ? " ok" : "") }, cap(p.role))),
+      p.bio && h("p", { class: "muted small clamp" }, p.bio),
+      h("div", { class: "contact" }, h("a", { href: "mailto:" + p.email }, icon("mail", "sm"), h("span", { class: "cut" }, p.email)), p.phone && h("a", { href: "tel:" + p.phone.replace(/[^\d+]/g, "") }, icon("phone", "sm"), p.phone)),
+      h("div", { class: "row foot" }, h("small", { class: "muted" }, p.temp_until ? "Hasn't signed in yet" : p.last_login ? "Last signed in " + ago(p.last_login) : "Hasn't signed in yet"), (can("admin") && (p.id === me.id || R[p.role] < R[me.role])) && h("span", { class: "right" }, btn("Manage", function () { manage(p); }, "quiet"))));
+    return c;
+  }
+  var s = h("input", { type: "search", placeholder: "Search by name, title or department", "aria-label": "Search people", value: peopleQ }), depts = Array.from(new Set(d.people.map(function (p) { return p.dept; }).filter(Boolean))).sort();
+  var f = h("select", { "aria-label": "Department" }, options([["", "All departments"]].concat(depts.map(function (x) { return [x, x]; })), peopleDept)), grid = h("div", { class: "pgrid3" });
+  function draw() {
+    peopleQ = s.value; peopleDept = f.value; var t = s.value.trim().toLowerCase();
+    var shown = d.people.filter(function (p) { return p.active && (!f.value || p.dept === f.value) && (!t || (p.name + " " + p.title + " " + p.dept + " " + p.email).toLowerCase().indexOf(t) >= 0); });
+    fill(grid, shown.length ? shown.map(card) : h("p", { class: "muted" }, "Nobody matches."));
+  }
+  s.oninput = draw; f.onchange = draw; draw();
+  v.on = function (m) { if (m.type === "online") draw(); };
+  v.after = function () { var e = focus && $("p-" + focus); if (e) e.scrollIntoView({ block: "center" }); };
+  var gone = d.people.filter(function (p) { return !p.active; });
+  return h("div", { class: "page wide" }, head("People", many(peopleCache.length, "person", "people") + " at CurrentFlo.", can("admin") && btn("Send an invite link", invite), can("admin") && btn("Set up an account", create, "main")),
+    h("div", { class: "row" }, s, f), grid,
+    d.invites.length > 0 && panel("Waiting to join", null, h("div", { class: "list" }, d.invites.map(function (i) { return h("div", { class: "item" }, h("span", { class: "grow" }, i.email), h("small", { class: "muted" }, i.kind === "reset" ? "Password reset" : cap(i.role) + " invite, expires " + new Date(i.expires_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })), btn("Cancel", async function () { await api("DELETE", "team/invite/" + i.id); route(); }, "quiet bad")); }))),
+    gone.length > 0 && can("admin") && h("details", { class: "panel" }, h("summary", {}, h("b", {}, "Former staff"), " ", h("span", { class: "muted" }, "(" + gone.length + ")")), h("div", { class: "list", style: "margin-top:10px" }, gone.map(function (p) { return h("div", { class: "item" }, avatar(p), h("span", { class: "grow" }, p.name, h("br"), h("small", { class: "muted" }, p.email)), btn("Manage", function () { manage(p); }, "quiet")); }))));
+}
+
+window.addEventListener("hashchange", route);
+window.addEventListener("beforeunload", function (e) { if (dirty() || uploads) e.preventDefault(); });
+window.addEventListener("keydown", function (e) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && view && view.save) { e.preventDefault(); view.save(); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && me && !me.temp) { e.preventDefault(); palette(); }
+  if (e.key === "Escape") { closePops(); document.body.classList.remove("menu-open"); }
+});
+if (location.pathname === "/join") join(); else start().catch(function (e) { door(); toast(e.message, true); });

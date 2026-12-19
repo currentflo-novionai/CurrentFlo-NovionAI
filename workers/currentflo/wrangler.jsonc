@@ -1,0 +1,76 @@
+// currentflo: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Secrets kept on Cloudflare: ADMIN_KEY, CRM_VAULT
+{
+  "name": "currentflo",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "base_dir": "src",
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": [
+        "**/*.js"
+      ],
+      "fallthrough": false
+    },
+    {
+      "type": "Text",
+      "globs": [
+        "**/*.txt",
+        "**/*.html",
+        "**/*.css"
+      ],
+      "fallthrough": false
+    }
+  ],
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "crm.currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "checkout.currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.currentflo.com/crm*",
+      "zone_name": "currentflo.com"
+    },
+    {
+      "pattern": "currentflo.com/crm*",
+      "zone_name": "currentflo.com"
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "*/5 * * * *"
+    ]
+  },
+  "keep_vars": true,
+  "ai": {
+    "binding": "AI"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "083962f0-8ce5-4a53-a032-3c254d1a64bb"
+    }
+  ],
+  "services": [
+    {
+      "binding": "NOVION",
+      "service": "novion-app"
+    }
+  ]
+}

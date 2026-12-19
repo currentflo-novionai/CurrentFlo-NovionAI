@@ -1,0 +1,18 @@
+// gypsy: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Plain variables kept on Cloudflare (keep_vars): ANTHROPICS_API
+{
+  "name": "gypsy",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-10-20",
+  "workers_dev": false,
+  "observability": {
+    "enabled": true
+  },
+  "keep_vars": true,
+  "d1_databases": [
+    {
+      "binding": "novion-brain",
+      "database_id": "6c383e5e-fb99-41e6-aeee-8e951390f4b2"
+    }
+  ]
+}

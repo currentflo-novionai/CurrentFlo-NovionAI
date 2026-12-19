@@ -1,0 +1,50 @@
+// novion-staging: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Plain variables kept on Cloudflare (keep_vars): DEFAULT_TZ, OWNER_ID
+// Secrets kept on Cloudflare: STUDY_KEY, VAULT_KEY
+{
+  "name": "novion-staging",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-19",
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "base_dir": "src",
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": [
+        "**/*.js"
+      ],
+      "fallthrough": false
+    },
+    {
+      "type": "Text",
+      "globs": [
+        "**/*.txt",
+        "**/*.html",
+        "**/*.css"
+      ],
+      "fallthrough": false
+    }
+  ],
+  "workers_dev": true,
+  "keep_vars": true,
+  "workflows": [
+    {
+      "name": "novion-agent-staging",
+      "binding": "AGENT_WF",
+      "class_name": "AgentWorkflow"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "browser": {
+    "binding": "BROWSER"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "1dc66949-65f9-4a92-ba55-ee17fe2f67f3"
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+// infinity-ai: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Plain variables kept on Cloudflare (keep_vars): DAILY_LOOP_BUDGET, DREAM_EVERY_HOURS, INVENT_EVERY_HOURS, PRACTICE_EVERY_MINUTES, THINK_EVERY_HOURS
+// Secrets kept on Cloudflare: ADMIN_KEY
+{
+  "name": "infinity-ai",
+  "main": "src/bridge.js",
+  "compatibility_date": "2025-09-01",
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "base_dir": "src",
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": [
+        "**/*.js"
+      ],
+      "fallthrough": false
+    },
+    {
+      "type": "Text",
+      "globs": [
+        "**/*.txt",
+        "**/*.html",
+        "**/*.css"
+      ],
+      "fallthrough": false
+    }
+  ],
+  "workers_dev": true,
+  "triggers": {
+    "crons": [
+      "*/10 * * * *"
+    ]
+  },
+  "keep_vars": true,
+  "ai": {
+    "binding": "AI"
+  },
+  "services": [
+    {
+      "binding": "CURRENTFLO",
+      "service": "currentflo"
+    },
+    {
+      "binding": "CURRENTFLO_CRM",
+      "service": "currentflo-crm"
+    },
+    {
+      "binding": "NOVION",
+      "service": "novion"
+    },
+    {
+      "binding": "NOVION_APP",
+      "service": "novion-app"
+    },
+    {
+      "binding": "TRADER",
+      "service": "novion-trader"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "396d970e-9a2e-411c-b56b-6147aba24054"
+    }
+  ]
+}

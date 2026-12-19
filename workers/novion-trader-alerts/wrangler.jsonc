@@ -1,0 +1,15 @@
+// novion-trader-alerts: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Secrets kept on Cloudflare: ALERT_KEY
+{
+  "name": "novion-trader-alerts",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-10-19",
+  "workers_dev": true,
+  "triggers": {
+    "crons": [
+      "25 13 * * 1-5",
+      "25 14 * * 1-5"
+    ]
+  },
+  "keep_vars": true
+}

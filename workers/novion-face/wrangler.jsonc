@@ -1,0 +1,13 @@
+// novion-face: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Plain variables kept on Cloudflare (keep_vars): ELEVENLABS_MODEL
+// Secrets kept on Cloudflare: ACCESS_TOKEN
+{
+  "name": "novion-face",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "keep_vars": true,
+  "ai": {
+    "binding": "AI"
+  }
+}

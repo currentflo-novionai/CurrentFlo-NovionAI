@@ -1,0 +1,18 @@
+// novion: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Secrets kept on Cloudflare: ANTHROPIC_API_KEY, CF_ACCESS_AUD, CF_TEAM_DOMAIN, VAULT_KEY
+{
+  "name": "novion",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "novionai.currentflo.com",
+      "custom_domain": true
+    }
+  ],
+  "keep_vars": true,
+  "ai": {
+    "binding": "AI"
+  }
+}

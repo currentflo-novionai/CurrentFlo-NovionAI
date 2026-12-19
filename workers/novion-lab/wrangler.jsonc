@@ -1,0 +1,61 @@
+// novion-lab: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Plain variables kept on Cloudflare (keep_vars): CF_ACCOUNT_ID, DEFAULT_TZ, STUDY_TARGET
+// Secrets kept on Cloudflare: STUDY_KEY, VAULT_KEY
+{
+  "name": "novion-lab",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-19",
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "base_dir": "src",
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": [
+        "**/*.js"
+      ],
+      "fallthrough": false
+    },
+    {
+      "type": "Text",
+      "globs": [
+        "**/*.txt",
+        "**/*.html",
+        "**/*.css"
+      ],
+      "fallthrough": false
+    }
+  ],
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "beta.novion.currentflo.com",
+      "custom_domain": true
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "17 * * * *"
+    ]
+  },
+  "keep_vars": true,
+  "workflows": [
+    {
+      "name": "novion-lab-agent",
+      "binding": "AGENT_WF",
+      "class_name": "AgentWorkflow"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "browser": {
+    "binding": "BROWSER"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "e1dae79b-9d87-434c-b9ca-9295bcef475b"
+    }
+  ]
+}

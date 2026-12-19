@@ -1,0 +1,47 @@
+// novion-trader: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Plain variables kept on Cloudflare (keep_vars): OWNER_ID
+// Secrets kept on Cloudflare: ACCOUNT_SECRET, PASSCODE, VAULT_KEY
+{
+  "name": "novion-trader",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-10-19",
+  "workers_dev": true,
+  "triggers": {
+    "crons": [
+      "* * * * *",
+      "20 21 * * 1-5"
+    ]
+  },
+  "keep_vars": true,
+  "d1_databases": [
+    {
+      "binding": "ACCT_DB",
+      "database_id": "44c4a627-9abf-4355-a678-f8cc3a65500d"
+    },
+    {
+      "binding": "DB",
+      "database_id": "d9cf2eb8-25fa-4725-9efa-f210d166860a"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "services": [
+    {
+      "binding": "APP",
+      "service": "novion-app"
+    },
+    {
+      "binding": "SELF",
+      "service": "novion-trader"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "BOT",
+        "class_name": "TraderDO"
+      }
+    ]
+  }
+}

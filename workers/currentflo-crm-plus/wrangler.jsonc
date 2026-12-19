@@ -1,0 +1,8 @@
+// currentflo-crm-plus: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+{
+  "name": "currentflo-crm-plus",
+  "main": "src/crm-plus.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "keep_vars": true
+}

@@ -1,6 +1,8 @@
-# Novion App
+# Novion and CurrentFlo
 
-The server and browser client behind app.novionai.currentflo.com, a Cloudflare Worker named `novion-app`.
+The code behind Novion and CurrentFlo. Novion App (app.novionai.currentflo.com, the Cloudflare Worker `novion-app`)
+is in `worker/` with its tests and a guarded deploy. Every other Novion and CurrentFlo Worker is in `workers/`, one
+folder each: see [workers/README.md](workers/README.md).
 
 This repo replaces editing the live Worker's files in place. The code lives here in many small files, changes are
 tested before they go out, and a deploy can't silently overwrite a change someone else made live.
@@ -17,6 +19,7 @@ tested before they go out, and a deploy can't silently overwrite a change someon
 | `worker/wrangler.jsonc` | Deploy settings: bindings, routes, placement. No secrets. |
 | `worker/live.lock.json` | Fingerprints of what is live. The deploy compares against it. |
 | `tools/live.mjs` | Keeps the repo and the live Worker in step (`status`, `pull`, `lock`). |
+| `workers/` | Every other Novion and CurrentFlo Worker (35), each with its code and deploy settings. |
 | `docs/` | How to work in the repo and how to deploy. |
 
 ## Everyday commands
@@ -38,6 +41,6 @@ change in.
 ## Rules that keep it safe
 
 - No keys or passwords in the repo. Secrets live on Cloudflare (`VAULT_KEY`, `HUB_LINK_SECRET`, `MESH_BRIDGE_KEY`, `STUDY_KEY`), and so does `OWNER_ID`.
-- This repo is private. The server code is not published.
+- This repo is public. Personal details (emails, account IDs, the owner's business line) were taken out; see workers/README.md for what to put back before deploying those Workers.
 - New code goes in a new, focused file (a server module, or a client part) instead of growing the big ones.
 - No template literals in server modules or client parts: plain strings only.

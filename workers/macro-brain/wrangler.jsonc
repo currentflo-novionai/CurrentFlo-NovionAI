@@ -1,0 +1,28 @@
+// macro-brain: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Plain variables kept on Cloudflare (keep_vars): NTFY_TOPIC, PUBLIC_URL
+// Secrets kept on Cloudflare: ADMIN_KEY
+{
+  "name": "macro-brain",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "macro.currentflo.com",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true
+  },
+  "keep_vars": true,
+  "ai": {
+    "binding": "AI"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "f753d686-bc6f-4fc9-9586-bf362dfc73d0"
+    }
+  ]
+}

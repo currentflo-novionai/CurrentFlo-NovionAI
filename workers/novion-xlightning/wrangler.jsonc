@@ -1,0 +1,25 @@
+// novion-xlightning: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Secrets kept on Cloudflare: NOVION_API_KEY, XL_ADMIN_KEY, XL_INGEST_SECRET
+{
+  "name": "novion-xlightning",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "currentflo.com/xlightning*",
+      "zone_name": "currentflo.com"
+    },
+    {
+      "pattern": "www.currentflo.com/xlightning*",
+      "zone_name": "currentflo.com"
+    }
+  ],
+  "keep_vars": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "f94c08fd-7d3e-42fc-8f9c-5bb5f2edc25f"
+    }
+  ]
+}

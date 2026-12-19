@@ -1,0 +1,24 @@
+// currentflo-brain-view: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+{
+  "name": "currentflo-brain-view",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "www.currentflo.com/brain*",
+      "zone_name": "currentflo.com"
+    },
+    {
+      "pattern": "currentflo.com/brain*",
+      "zone_name": "currentflo.com"
+    }
+  ],
+  "keep_vars": true,
+  "d1_databases": [
+    {
+      "binding": "BRAIN",
+      "database_id": "c7ceeb17-50a2-4172-9524-e4ac11738fe0"
+    }
+  ]
+}

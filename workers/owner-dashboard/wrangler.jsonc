@@ -1,0 +1,14 @@
+// owner-dashboard: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+{
+  "name": "owner-dashboard",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-01-01",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "dashboard.owner.currentflo.com",
+      "custom_domain": true
+    }
+  ],
+  "keep_vars": true
+}

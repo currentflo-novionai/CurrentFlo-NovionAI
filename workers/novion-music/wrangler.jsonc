@@ -1,0 +1,20 @@
+// novion-music: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+{
+  "name": "novion-music",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "music.novion.currentflo.com",
+      "custom_domain": true
+    }
+  ],
+  "keep_vars": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "55135552-eb88-4e3a-963f-487db6434dc7"
+    }
+  ]
+}

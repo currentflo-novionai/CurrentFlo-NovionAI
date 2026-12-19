@@ -1,0 +1,28 @@
+// novion-data: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Plain variables kept on Cloudflare (keep_vars): SSO_OWNER_UID
+// Secrets kept on Cloudflare: SESSION_SECRET, SSO_SECRET
+{
+  "name": "novion-data",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-01-01",
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "data.novion.currentflo.com",
+      "custom_domain": true
+    }
+  ],
+  "keep_vars": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "fe80b430-0b31-4f03-a0da-0c24607d7085"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "novion-data-files"
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+// donation-agent: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Plain variables kept on Cloudflare (keep_vars): AUTO_ADDR_PER_DAY, AUTO_IMAGES_PER_DAY, AUTO_POST_GAP_MIN, AUTO_POSTS_PER_DAY, BOT_HANDLE, BOT_NAME, BTC_ADDRESS, DRY_RUN, ETH_ADDRESS, ETH_RPC, INFO_URL, MAX_REPLIES_PER_DAY, MAX_REPLIES_PER_TICK, MIN_POST_HOURS, MODEL, NTFY_TOPIC, POSTS_AUTO, REPLIES_AUTO, REPOSTS_AUTO, REPOSTS_PER_DAY, SOL_ADDRESS, SOL_RPC
+// Secrets kept on Cloudflare: ADMIN_TOKEN, SIGNAL_SECRET, X_ACCESS_SECRET, X_ACCESS_TOKEN, X_API_KEY, X_API_SECRET
+{
+  "name": "donation-agent",
+  "main": "src/index.js",
+  "compatibility_date": "2025-09-01",
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "base_dir": "src",
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": [
+        "**/*.js"
+      ],
+      "fallthrough": false
+    },
+    {
+      "type": "Text",
+      "globs": [
+        "**/*.txt",
+        "**/*.html",
+        "**/*.css"
+      ],
+      "fallthrough": false
+    }
+  ],
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "donatronxai.currentflo.com",
+      "custom_domain": true
+    }
+  ],
+  "keep_vars": true,
+  "ai": {
+    "binding": "AI"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "61b6009c-d670-44ca-86b6-d4aa816ef38d"
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+// plexus: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Secrets kept on Cloudflare: ADMIN_TOKEN, ENCRYPTION_KEY
+{
+  "name": "plexus",
+  "main": "src/index.js",
+  "compatibility_date": "2025-01-01",
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "base_dir": "src",
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": [
+        "**/*.js"
+      ],
+      "fallthrough": false
+    },
+    {
+      "type": "Text",
+      "globs": [
+        "**/*.txt",
+        "**/*.html",
+        "**/*.css"
+      ],
+      "fallthrough": false
+    }
+  ],
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "plexus.currentflo.com",
+      "custom_domain": true
+    }
+  ],
+  "keep_vars": true,
+  "ai": {
+    "binding": "AI"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "8fc45d62-8a9b-4a48-a71e-709338699a5c"
+    }
+  ]
+}

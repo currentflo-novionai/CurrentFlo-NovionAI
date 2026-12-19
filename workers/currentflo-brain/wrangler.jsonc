@@ -1,0 +1,85 @@
+// currentflo-brain: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+{
+  "name": "currentflo-brain",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "triggers": {
+    "crons": [
+      "*/10 * * * *"
+    ]
+  },
+  "observability": {
+    "enabled": true
+  },
+  "keep_vars": true,
+  "ai": {
+    "binding": "AI"
+  },
+  "d1_databases": [
+    {
+      "binding": "APP",
+      "database_id": "44c4a627-9abf-4355-a678-f8cc3a65500d"
+    },
+    {
+      "binding": "BRAIN",
+      "database_id": "c7ceeb17-50a2-4172-9524-e4ac11738fe0"
+    },
+    {
+      "binding": "CONSOLE",
+      "database_id": "4caa8f96-5500-4d4e-82e4-2502532e3f8e"
+    },
+    {
+      "binding": "DATA",
+      "database_id": "fe80b430-0b31-4f03-a0da-0c24607d7085"
+    },
+    {
+      "binding": "DONATE",
+      "database_id": "61b6009c-d670-44ca-86b6-d4aa816ef38d"
+    },
+    {
+      "binding": "INFINITY",
+      "database_id": "396d970e-9a2e-411c-b56b-6147aba24054"
+    },
+    {
+      "binding": "LAB",
+      "database_id": "e1dae79b-9d87-434c-b9ca-9295bcef475b"
+    },
+    {
+      "binding": "MACRO",
+      "database_id": "f753d686-bc6f-4fc9-9586-bf362dfc73d0"
+    },
+    {
+      "binding": "MUSIC",
+      "database_id": "55135552-eb88-4e3a-963f-487db6434dc7"
+    },
+    {
+      "binding": "NOVA",
+      "database_id": "6c383e5e-fb99-41e6-aeee-8e951390f4b2"
+    },
+    {
+      "binding": "PLEXUS",
+      "database_id": "8fc45d62-8a9b-4a48-a71e-709338699a5c"
+    },
+    {
+      "binding": "TRADER",
+      "database_id": "d9cf2eb8-25fa-4725-9efa-f210d166860a"
+    },
+    {
+      "binding": "XL",
+      "database_id": "f94c08fd-7d3e-42fc-8f9c-5bb5f2edc25f"
+    }
+  ],
+  "services": [
+    {
+      "binding": "HEARING",
+      "service": "hearing-live"
+    }
+  ],
+  "vectorize": [
+    {
+      "binding": "LIB",
+      "index_name": "novion-library"
+    }
+  ]
+}

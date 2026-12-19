@@ -1,0 +1,81 @@
+// novion-hub: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Plain variables kept on Cloudflare (keep_vars): DAILY_CAP
+// Secrets kept on Cloudflare: ACCOUNT_SECRET, HUB_LINK_SECRET, INVITE_CODE, PG_ENC_KEY, SESSION_SECRET, SSO_SECRET
+{
+  "name": "novion-hub",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "novion.currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "trader.novion.currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "console.novion.currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "api.novion.currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "docs.novion.currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "models.novion.currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "brand.novion.currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "app.trade.novionai.currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "trade.novionai.currentflo.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "playground.currentflo.com",
+      "custom_domain": true
+    }
+  ],
+  "keep_vars": true,
+  "d1_databases": [
+    {
+      "binding": "ACCT_DB",
+      "database_id": "44c4a627-9abf-4355-a678-f8cc3a65500d"
+    },
+    {
+      "binding": "DB",
+      "database_id": "4caa8f96-5500-4d4e-82e4-2502532e3f8e"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "services": [
+    {
+      "binding": "APP",
+      "service": "novion-app"
+    },
+    {
+      "binding": "TRADER",
+      "service": "novion-trader"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "PAGES",
+      "id": "ecb011a81bc248fba6b5280a6f268b11"
+    }
+  ]
+}

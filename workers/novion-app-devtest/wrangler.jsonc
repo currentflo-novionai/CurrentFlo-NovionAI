@@ -1,0 +1,52 @@
+// novion-app-devtest: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// Plain variables kept on Cloudflare (keep_vars): DEFAULT_TZ
+// Secrets kept on Cloudflare: HUB_LINK_SECRET, SESSION_SECRET, STUDY_KEY, VAULT_KEY
+{
+  "name": "novion-app-devtest",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-19",
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "base_dir": "src",
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": [
+        "**/*.js"
+      ],
+      "fallthrough": false
+    },
+    {
+      "type": "Text",
+      "globs": [
+        "**/*.txt",
+        "**/*.html",
+        "**/*.css"
+      ],
+      "fallthrough": false
+    }
+  ],
+  "workers_dev": true,
+  "keep_vars": true,
+  "ai": {
+    "binding": "AI"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "ce4a4205-a313-4429-a8f8-e33da4cdf596"
+    },
+    {
+      "binding": "HUB_DB",
+      "database_id": "ce4a4205-a313-4429-a8f8-e33da4cdf596"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DEVICE_HUB",
+        "class_name": "DeviceHub"
+      }
+    ]
+  }
+}

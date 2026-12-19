@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'none'">
+<title>Sign in</title>
+<style>
+:root{--bg:#07080b;--panel:#0d0f14;--field:#090b0f;--ink:#eef1f6;--soft:#b7bdc9;--muted:#8d94a3;--line:#1b1f28;--line2:#262b36;--warn:#ffb86b;--bad:#ffc2c2;--good:#9be7c4;--flow:linear-gradient(100deg,#8ec5ff,#22d3ee);color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--ink);font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:440px;margin:0 auto;padding:44px 24px 40px}
+.mark{display:block;width:64px;height:64px;margin:0 auto 14px;filter:drop-shadow(0 0 24px rgba(34,211,238,.35))}
+h1{font-size:30px;line-height:1.1;letter-spacing:-.03em;margin:0 0 6px;text-align:center}
+.lead{color:var(--soft);text-align:center;margin:0 auto 24px;font-size:15px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:24px}
+.wait{color:var(--soft);text-align:center;padding:26px 0}
+h2{font-size:21px;letter-spacing:-.02em;margin:0 0 4px}
+.sub{color:var(--muted);font-size:14.5px;margin:0}
+.tabs{display:flex;gap:4px;background:var(--field);border:1px solid var(--line);border-radius:12px;padding:4px;margin:18px 0}
+.tabs button{flex:1;border:0;background:transparent;border-radius:9px;padding:9px;color:var(--muted);font-weight:600;font-size:14px}
+.tabs button.on{background:#151922;color:var(--ink)}
+label{display:block;font-size:13px;color:var(--muted);margin:0 0 6px}
+input{width:100%;background:var(--field);border:1px solid var(--line2);border-radius:10px;padding:11px 12px;color:inherit;font:inherit;outline:none;margin-bottom:14px}
+input:focus{border-color:#2f6f80}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid #22d3ee;outline-offset:2px}
+button:disabled{opacity:.55;cursor:default}
+.pri{width:100%;border:0;border-radius:999px;background:var(--flow);color:#041019;font-weight:700;font-size:15px;padding:12px 22px}
+.msg{border-radius:10px;padding:9px 12px;font-size:14px;margin-bottom:14px;border:1px solid}
+.err{color:var(--bad);background:#1c0d0f;border-color:#47222a}
+.off{color:var(--warn);background:#1a1408;border-color:#4a3916}
+.ok{color:var(--good);background:#0a1712;border-color:#1c4636}
+.fine{font-size:13px;color:var(--muted);margin:0 0 14px}
+.under{display:flex;justify-content:space-between;gap:12px;margin-top:14px}
+.link{background:none;border:0;padding:0;color:#8ec5ff;font-size:13.5px}
+.link:hover{text-decoration:underline}
+.keys{margin:18px 0 0;padding:13px 15px;border:1px dashed var(--line2);border-radius:14px;color:var(--soft);font-size:13.5px}
+.keys b{color:var(--ink)}
+.note{margin:12px 0 0;color:var(--warn);font-size:13px}
+.foot{margin:18px 0 0;text-align:center;color:var(--muted);font-size:13px}
+.foot .link{color:var(--muted);font-size:13px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<svg class="mark" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8ec5ff"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs><circle cx="24" cy="24" r="17" fill="none" stroke="url(#g)" stroke-width="5" stroke-linecap="round" stroke-dasharray="88 19" transform="rotate(-50 24 24)"/><circle cx="24" cy="24" r="5" fill="url(#g)"/></svg>
+<h1 id="name">Novion</h1>
+<p class="lead" id="tag"></p>
+<section class="card">
+<div class="wait" id="wait">Checking your Novion account…</div>
+<div id="panel" hidden>
+<h2 id="title">Sign in to Novion</h2>
+<p class="sub" id="sub">A Novion account is needed to use this app.</p>
+<div class="tabs" id="tabs"><button type="button" id="tin" class="on">Sign in</button><button type="button" id="tup">Create account</button></div>
+<div class="msg off" id="off" hidden>Could not reach Novion. Check your internet connection, then try again.</div>
+<div class="msg err" id="err" role="alert" hidden></div>
+<div class="msg ok" id="ok" hidden></div>
+<form id="form">
+<div id="namerow" hidden><label for="nm">Name</label><input id="nm" autocomplete="name" maxlength="60"></div>
+<label for="em">Email</label><input id="em" type="email" autocomplete="email" maxlength="200" required>
+<label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" maxlength="400" required>
+<div id="coderow" hidden><label for="code">6-digit code or recovery code</label><input id="code" autocomplete="one-time-code" maxlength="40"></div>
+<p class="fine" id="upnote" hidden></p>
+<button class="pri" id="go">Sign in</button>
+</form>
+<div class="under"><button type="button" class="link" id="forgot">Forgot password?</button><button type="button" class="link" id="again" hidden>Try again</button></div>
+</div>
+</section>
+<p class="keys"><b>One account, your own.</b> The same Novion account works across the App, Trader and Console. This download has no account and no keys inside it, and your password goes only to Novion.</p>
+<p class="note" id="note" hidden></p>
+<p class="foot"><button type="button" class="link" data-link="terms">Terms</button> · <button type="button" class="link" data-link="privacy">Privacy</button> · <button type="button" class="link" data-link="help">Help</button></p>
+</main>
+<script src="signin.js"></script>
+</body>
+</html>

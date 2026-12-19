@@ -1,0 +1,614 @@
+// Model layer. Every provider speaks the OpenAI chat-completions format with streamed deltas and tool calls.
+// Model ids are "provider:model" (for example groq:openai/gpt-oss-120b, ollama:gpt-oss:120b).
+// Bare "@cf/..." ids are Cloudflare Workers AI (the AI binding, no key).
+// Workers AI note: gpt-oss needs reasoning.effort and tool_choice "auto" or harmony tokens can leak into text.
+import { now, parse, seal, unseal, safeUrl, clip } from "./util.js";
+import { all, one, run, perfLog } from "./db.js";
+
+// ---------------------------------------------------------------------------------------------
+// Catalog
+// ---------------------------------------------------------------------------------------------
+export const WORKERS_MODELS = [
+  { id: "@cf/openai/gpt-oss-20b", label: "GPT-OSS 20B", note: "Novion's default: fast, light, good at tools", pin: true },
+  { id: "@cf/openai/gpt-oss-120b", label: "GPT-OSS 120B", note: "Bigger brain for hard jobs (uses more of the free allowance)", pin: true },
+  { id: "@cf/moonshotai/kimi-k2.6", label: "Kimi K2.6", note: "Strong agent and tool use", pin: true },
+  { id: "@cf/moonshotai/kimi-k2.7-code", label: "Kimi K2.7 Code", note: "Coding" },
+  { id: "@cf/zai-org/glm-5.3", label: "GLM-5.3", note: "1M context", pin: true },
+  { id: "@cf/zai-org/glm-5.3-flash", label: "GLM-5.3 Flash", note: "Fast, 1M context" },
+  { id: "@cf/deepseek-ai/deepseek-v4-pro-0813", label: "DeepSeek V4 Pro", note: "Deep reasoning (uses more of the free allowance)" },
+  { id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017", label: "DeepSeek V4.1 Flash", note: "Fast DeepSeek", pin: true },
+  { id: "@cf/qwen/qwen3.8-27b", label: "Qwen 3.8 27B", note: "Alibaba" },
+  { id: "@cf/nvidia/nemotron-3-120b-a12b", label: "Nemotron 3 120B", note: "NVIDIA" },
+  { id: "@cf/google/gemma-4-26b-a4b-it", label: "Gemma 4 26B", note: "Google open model" },
+  { id: "@cf/meta/llama-4-scout-17b-16e-instruct", label: "Llama 4 Scout", note: "Meta open model", pin: true },
+  { id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", label: "Llama 3.3 70B", note: "Meta" },
+  { id: "@cf/mistralai/mistral-small-3.1-24b-instruct", label: "Mistral Small 3.1", note: "Mistral" },
+  { id: "@cf/zai-org/glm-5.2", label: "GLM-5.2", note: "Zhipu" },
+  { id: "@cf/zai-org/glm-4.7-flash", label: "GLM-4.7 Flash", note: "Very light" },
+  { id: "@cf/deepseek-ai/deepseek-v4-flash-0731", label: "DeepSeek V4 Flash", note: "Fast DeepSeek (July)" },
+  { id: "@cf/qwen/qwen3-30b-a3b-fp8", label: "Qwen3 30B", note: "Light Qwen" },
+  { id: "@cf/ibm-granite/granite-4.0-h-micro", label: "Granite 4.0 Micro", note: "IBM, tiny" },
+];
+
+export const PROVIDERS = {
+  anthropic: { label: "Anthropic · Claude", base: "https://api.anthropic.com/v1", keyUrl: "https://platform.claude.com/", env: "ANTHROPIC_API_KEY", native: "anthropic", free: "Paid (your Anthropic API key). Novion's base model once connected", match: /^claude/i, recommended: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-1"], order: -1 },
+  workers: { label: "Cloudflare Workers AI", builtin: true, free: "Free: 10,000 neurons a day, shared by all your Workers", order: 0 },
+  meta: { label: "Meta · Muse Spark", base: "https://api.meta.ai/v1", keyUrl: "https://dev.meta.ai", env: "META_API_KEY", free: "$20 free credits for new accounts, then pay as you go", recommended: ["muse-spark-1.3", "muse-spark-1.1"], order: 1 },
+  groq: { label: "Groq", base: "https://api.groq.com/openai/v1", keyUrl: "https://console.groq.com/keys", env: "GROQ_API_KEY", free: "Free, no card: about 1,000 requests a day per model", recommended: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"], skip: /whisper|guard|tts|orpheus|playai|distil/i, order: 2 },
+  cerebras: { label: "Cerebras", base: "https://api.cerebras.ai/v1", keyUrl: "https://cloud.cerebras.ai", env: "CEREBRAS_API_KEY", free: "Free, no card: daily token limit", recommended: ["gpt-oss-120b"], order: 3 },
+  openrouter: { label: "OpenRouter", base: "https://openrouter.ai/api/v1", keyUrl: "https://openrouter.ai/keys", env: "OPENROUTER_API_KEY", free: "Free models (ending in :free), about 20 requests a minute", recommended: ["openrouter/free", "openai/gpt-oss-120b:free", "openai/gpt-oss-20b:free"], freeOnly: true, order: 4 },
+  ollama: { label: "Ollama Cloud", base: "https://ollama.com/v1", keyUrl: "https://ollama.com/settings/keys", env: "OLLAMA_API_KEY", free: "Free plan with light usage limits", recommended: ["gpt-oss:120b", "gpt-oss:20b", "qwen3-coder:480b", "deepseek-v3.1:671b", "kimi-k2.6"], order: 5 },
+  ollama_local: { label: "Ollama on your computer", needsUrl: true, keyOptional: true, free: "Free: runs on your own hardware", urlHint: "https://your-tunnel.trycloudflare.com", order: 6,
+    help: "Expose Ollama with a Cloudflare Tunnel, then paste the https URL: cloudflared tunnel --url http://localhost:11434 --http-host-header localhost:11434" },
+  gemini: { label: "Google Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", keyUrl: "https://aistudio.google.com/apikey", env: "GEMINI_API_KEY", free: "Free tier with daily request limits", match: /gemini/i, skip: /embedding|imagen|tts|aqa|image|live|veo/i, recommendedMatch: /flash/i, order: 7 },
+  openai: { label: "OpenAI", base: "https://api.openai.com/v1", keyUrl: "https://platform.openai.com/api-keys", env: "OPENAI_API_KEY", free: "Paid (your own OpenAI key)", match: /^(gpt-|o\d|chatgpt)/i, skip: /audio|realtime|transcribe|tts|image|search|instruct|embedding/i, recommendedMatch: /^gpt-5(\.\d)?(-mini)?$/i, order: 8 },
+  mistral: { label: "Mistral", base: "https://api.mistral.ai/v1", keyUrl: "https://console.mistral.ai/api-keys", env: "MISTRAL_API_KEY", free: "Free mode: no card, rate-limited", recommended: ["mistral-large-latest", "mistral-medium-latest", "mistral-small-latest", "codestral-latest"], skip: /embed|moderation|ocr|transcri|voxtral|saba/i, order: 8.1 },
+  nvidia: { label: "NVIDIA NIM", base: "https://integrate.api.nvidia.com/v1", keyUrl: "https://build.nvidia.com", env: "NVIDIA_API_KEY", free: "Free for NVIDIA Developer Program members (prototyping, about 40 requests a minute)", skip: /embed|rerank|retriev|guard|safety|clip|parse|ingest|reward|vila|neva|kosmos|deplot|paligemma|cosmos|riva|canary|parakeet/i, recommendedMatch: /gpt-oss-120b|nemotron-3|glm-5|kimi-k2|deepseek-v4|qwen3/i, order: 8.2 },
+  sambanova: { label: "SambaNova", base: "https://api.sambanova.ai/v1", keyUrl: "https://cloud.sambanova.ai/apis", env: "SAMBANOVA_API_KEY", free: "Free tier with rate limits", skip: /whisper|guard|embed/i, recommendedMatch: /gpt-oss|deepseek|llama-4|qwen3/i, order: 8.3 },
+  deepseek: { label: "DeepSeek", base: "https://api.deepseek.com/v1", keyUrl: "https://platform.deepseek.com/api_keys", env: "DEEPSEEK_API_KEY", free: "Paid (very low cost)", recommended: ["deepseek-chat", "deepseek-reasoner"], order: 8.4 },
+  xai: { label: "xAI · Grok", base: "https://api.x.ai/v1", keyUrl: "https://console.x.ai", env: "XAI_API_KEY", free: "Paid (prepaid credits)", skip: /image|imagine|vision|video/i, recommendedMatch: /^grok-4/i, order: 8.5 },
+  together: { label: "Together AI", base: "https://api.together.xyz/v1", keyUrl: "https://api.together.ai/settings/api-keys", env: "TOGETHER_API_KEY", free: "Paid (credits)", skip: /embed|rerank|image|flux|whisper|guard|audio|vision|tts|stable|sdxl/i, recommendedMatch: /gpt-oss-120b|kimi|deepseek-v|qwen3/i, chatOnly: true, order: 8.6 },
+  huggingface: { label: "Hugging Face", base: "https://router.huggingface.co/v1", keyUrl: "https://huggingface.co/settings/tokens", env: "HF_TOKEN", free: "Small monthly credits on PRO; otherwise paid per use", recommendedMatch: /gpt-oss-120b|kimi|deepseek|qwen3|glm/i, order: 8.7 },
+  bedrock: { label: "Amazon Bedrock (AWS)", base: "https://bedrock-mantle.us-east-1.api.aws/v1", keyUrl: "https://console.aws.amazon.com/bedrock/home#/api-keys", env: "BEDROCK_API_KEY", free: "Pay per use on your AWS account (gpt-oss-120b is about $0.15 / $0.60 per million tokens)", recommended: ["openai.gpt-oss-120b", "openai.gpt-oss-20b"], order: 2.5 },
+  custom: { label: "Custom (OpenAI-compatible)", needsUrl: true, keyOptional: true, free: "Any server that speaks /v1/chat/completions (LM Studio, vLLM, LiteLLM…)", urlHint: "https://example.com/v1", order: 9 },
+};
+
+// Order used when a free limit is hit and Novion switches models.
+const FALLBACKS = ["anthropic:claude-sonnet-5-5", "groq:openai/gpt-oss-20b", "bedrock:openai.gpt-oss-20b", "groq:openai/gpt-oss-120b", "cerebras:gpt-oss-120b", "ollama:gpt-oss:120b", "openrouter:openai/gpt-oss-120b:free", "mistral:*", "nvidia:*", "gemini:*", "@cf/openai/gpt-oss-20b"];
+export const CLAUDE_DEFAULT = "anthropic:claude-sonnet-5-5";
+
+export const DEFAULT_MODEL = "@cf/openai/gpt-oss-20b";
+export const FAST_MODEL = "@cf/openai/gpt-oss-20b";
+
+// Claude is the base model whenever an Anthropic key is available; otherwise Workers AI GPT-OSS.
+export async function defaultModelFor(env, userId) {
+  const s = await one(env, "SELECT data FROM settings WHERE user_id = ?", userId);
+  const m = parse(s && s.data, {}).model;
+  if (m) return m;
+  return (await hasProvider(env, userId, "anthropic")) ? CLAUDE_DEFAULT : DEFAULT_MODEL;
+}
+
+export function splitModel(id) {
+  id = String(id || DEFAULT_MODEL);
+  if (id.startsWith("@cf/")) return { provider: "workers", model: id };
+  const i = id.indexOf(":");
+  if (i < 0) return { provider: "workers", model: DEFAULT_MODEL };
+  const p = id.slice(0, i);
+  if (p === "workers") return { provider: "workers", model: id.slice(i + 1) };
+  if (!PROVIDERS[p]) return { provider: "workers", model: DEFAULT_MODEL };
+  return { provider: p, model: id.slice(i + 1) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Per-user provider config (keys encrypted with VAULT_KEY)
+// ---------------------------------------------------------------------------------------------
+async function providerRow(env, userId, provider) {
+  return one(env, "SELECT * FROM providers WHERE user_id = ? AND provider = ?", userId, provider);
+}
+function baseFor(cfg, row) {
+  let b = (row && row.base_url) || cfg.base || "";
+  b = b.replace(/\/+$/, "");
+  if ((cfg === PROVIDERS.ollama_local) && !/\/v1$/.test(b)) b += "/v1";
+  return b;
+}
+
+export async function resolveModel(env, userId, id) {
+  const { provider, model } = splitModel(id);
+  if (provider === "workers") return { provider, model, id: model, label: labelFor(provider, model) };
+  const cfg = PROVIDERS[provider];
+  const row = await providerRow(env, userId, provider);
+  const key = (row && row.secret ? await unseal(env, row.secret) : null) || (cfg.env ? env[cfg.env] : null) || (provider === "meta" ? env.MODEL_API_KEY || env.MUSE_API_KEY : null) || null;
+  const base = baseFor(cfg, row);
+  if (!base) throw new Error(cfg.label + " needs a server URL. Add it in Settings → Models.");
+  if (!key && !cfg.keyOptional) { const e = new Error(cfg.label + " is not connected yet. Add your key in Settings → Models."); e.setup = true; throw e; }
+  return { provider, model, id: provider + ":" + model, base, key, label: labelFor(provider, model) };
+}
+
+export function labelFor(provider, model) {
+  if (provider === "workers") { const w = WORKERS_MODELS.find((m) => m.id === model); return "Workers AI · " + (w ? w.label : model.split("/").pop()); }
+  return (PROVIDERS[provider] ? PROVIDERS[provider].label : provider) + " · " + model;
+}
+
+async function hasProvider(env, userId, provider) {
+  const cfg = PROVIDERS[provider];
+  if (!cfg) return false;
+  if (provider === "workers") return !!env.AI;
+  if (cfg.env && env[cfg.env]) return true;
+  const row = await providerRow(env, userId, provider);
+  return !!(row && (row.secret || (cfg.keyOptional && row.base_url)));
+}
+
+// Models to try, in order, when the chosen one hits a quota or rate limit.
+export async function fallbackChain(env, userId, currentId) {
+  const cur = splitModel(currentId);
+  const out = [];
+  // Fast providers rate-limit each model separately: try the user's other fast models there first.
+  if (cur.provider === "groq" || cur.provider === "cerebras") {
+    const row = await providerRow(env, userId, cur.provider);
+    const pins = parse(row && row.pinned, []).filter((m) => m !== cur.model && !/allam|guard|whisper|tts|-1b|-3b|7b/i.test(m));
+    for (const m of pins.slice(0, 3)) out.push(cur.provider + ":" + m);
+  }
+  for (const f of FALLBACKS) {
+    const s = splitModel(f.replace(":*", ":x"));
+    if (s.provider === cur.provider) continue;
+    if (!(await hasProvider(env, userId, s.provider))) continue;
+    if (f.endsWith(":*")) {
+      const row = await providerRow(env, userId, s.provider);
+      const pins = parse(row && row.pinned, []);
+      if (pins[0]) out.push(s.provider + ":" + pins[0]);
+      continue;
+    }
+    out.push(f);
+  }
+  return out;
+}
+
+export function isQuotaError(e) {
+  const m = String(e && e.message || e);
+  return (e && (e.status === 429 || e.status === 402 || e.status === 529)) || /4006|neurons|quota|rate.?limit|too many requests|insufficient|credit balance|credits|exceeded|capacity|overloaded/i.test(m);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Calls
+// ---------------------------------------------------------------------------------------------
+function toolsFor(tools) {
+  return (tools || []).map((t) => ({ type: "function", function: { name: t.name, description: String(t.description || t.name).slice(0, 1000), parameters: t.parameters || { type: "object", properties: {} } } }));
+}
+function cleanText(t) {
+  if (t && /^\s*analysis\b/i.test(t)) { const af = t.search(/assistant\s*final/i); if (af >= 0) t = t.slice(af).replace(/^assistant\s*final\s*/i, ""); }
+  if (!t || t.indexOf("<|") < 0) return t;
+  const fin = t.lastIndexOf("<|channel|>final<|message|>");
+  if (fin >= 0) t = t.slice(fin + 27);
+  return t.replace(/<\|[a-z_]+\|>/g, "");
+}
+function usesEffort(target) {
+  return /gpt-oss|muse|^o\d|gpt-5/i.test(target.model) || target.provider === "openrouter";
+}
+
+// Builds the provider request. OpenAI-style servers get content null next to tool_calls.
+function providerMessages(target, messages) {
+  return messages.map((m) => {
+    if (m.role !== "assistant") return m;
+    const c = Object.assign({}, m);
+    delete c._anthropic;
+    if (c.tool_calls && target.provider !== "workers") c.content = c.content || null;
+    return c;
+  });
+}
+
+// ---- Anthropic Messages API (native: adaptive thinking, effort, tool_use, prompt caching)
+function anthId(id) { return String(id || "call").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64); }
+function toAnthropic(messages) {
+  const system = [];
+  const out = [];
+  for (const m of messages) {
+    if (m.role === "system") { system.push(String(m.content || "")); continue; }
+    if (m.role === "tool") {
+      const block = { type: "tool_result", tool_use_id: anthId(m.tool_call_id), content: String(m.content == null ? "" : m.content) || "(empty)" };
+      const last = out[out.length - 1];
+      if (last && last.role === "user" && Array.isArray(last.content) && last.content.every((b) => b.type === "tool_result")) last.content.push(block);
+      else out.push({ role: "user", content: [block] });
+      continue;
+    }
+    if (m.role === "assistant") {
+      if (Array.isArray(m._anthropic) && m._anthropic.length) { out.push({ role: "assistant", content: m._anthropic }); continue; }
+      const blocks = [];
+      if (m.content) blocks.push({ type: "text", text: String(m.content) });
+      for (const tc of m.tool_calls || []) {
+        let input = {}; try { input = typeof tc.function.arguments === "string" ? JSON.parse(tc.function.arguments || "{}") : (tc.function.arguments || {}); } catch {}
+        blocks.push({ type: "tool_use", id: anthId(tc.id), name: tc.function.name, input });
+      }
+      if (!blocks.length) continue;
+      const last = out[out.length - 1];
+      if (last && last.role === "assistant") last.content = last.content.concat(blocks); else out.push({ role: "assistant", content: blocks });
+      continue;
+    }
+    const text = String(m.content == null ? "" : m.content) || " ";
+    const last = out[out.length - 1];
+    if (last && last.role === "user" && typeof last.content === "string") last.content += "\n\n" + text;
+    else out.push({ role: "user", content: text });
+  }
+  if (!out.length || out[0].role !== "user") out.unshift({ role: "user", content: "(conversation continues)" });
+  return { system: system.join("\n\n"), messages: out };
+}
+function anthropicBody(target, opts) {
+  const conv = toAnthropic(opts.messages);
+  const body = { model: target.model, max_tokens: Math.max(opts.max_tokens || 16000, 2000), messages: conv.messages, stream: opts.stream !== false };
+  if (conv.system) body.system = [{ type: "text", text: conv.system, cache_control: { type: "ephemeral" } }];
+  const tl = (opts.tools || []).map((t) => ({ name: t.name, description: String(t.description || t.name).slice(0, 1000), input_schema: t.parameters && t.parameters.type === "object" ? t.parameters : { type: "object", properties: {} } }));
+  if (tl.length && !opts.noTools) { tl[tl.length - 1].cache_control = { type: "ephemeral" }; body.tools = tl; body.tool_choice = { type: "auto" }; }
+  body.thinking = { type: "adaptive" };
+  body.output_config = { effort: opts.effort || "medium" };
+  return body;
+}
+async function consumeAnthropic(res, on) {
+  let text = "", reasoning = "";
+  const usage = { in: 0, out: 0 };
+  const blocks = [];
+  const handle = (ev) => {
+    if (ev.type === "error") { const e = new Error("Anthropic: " + ((ev.error && ev.error.message) || "stream error")); e.status = ev.error && ev.error.type === "overloaded_error" ? 529 : (ev.error && ev.error.type === "rate_limit_error" ? 429 : 500); throw e; }
+    if (ev.type === "message_start" && ev.message && ev.message.usage) usage.in = (ev.message.usage.input_tokens || 0) + (ev.message.usage.cache_read_input_tokens || 0) + (ev.message.usage.cache_creation_input_tokens || 0);
+    if (ev.type === "message_delta" && ev.usage) usage.out = ev.usage.output_tokens || usage.out;
+    if (ev.type === "content_block_start") {
+      const b = Object.assign({}, ev.content_block);
+      if (b.type === "tool_use") { b.input = {}; b._json = ""; }
+      if (b.type === "text") b.text = b.text || "";
+      if (b.type === "thinking") { b.thinking = b.thinking || ""; b.signature = b.signature || ""; }
+      blocks[ev.index] = b;
+    }
+    if (ev.type === "content_block_delta") {
+      const b = blocks[ev.index]; const d = ev.delta || {};
+      if (!b) return;
+      if (d.type === "text_delta") { b.text += d.text; text += d.text; on && on.text && on.text(d.text); }
+      else if (d.type === "thinking_delta") { b.thinking += d.thinking; reasoning += d.thinking; on && on.reasoning && on.reasoning(d.thinking); }
+      else if (d.type === "signature_delta") b.signature = (b.signature || "") + d.signature;
+      else if (d.type === "input_json_delta") b._json += d.partial_json;
+    }
+    if (ev.type === "content_block_stop") {
+      const b = blocks[ev.index];
+      if (b && b.type === "tool_use") { try { b.input = b._json ? JSON.parse(b._json) : {}; } catch { b.input = { _raw: b._json }; } delete b._json; }
+    }
+  };
+  if (res && typeof res.getReader === "function") {
+    const reader = res.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+        if (!line.startsWith("data:")) continue;
+        let j; try { j = JSON.parse(line.slice(5).trim()); } catch { continue; }
+        handle(j);
+      }
+    }
+  } else if (res && Array.isArray(res.content)) {
+    res.content.forEach((b, i) => { blocks[i] = b; if (b.type === "text") text += b.text; if (b.type === "thinking") reasoning += b.thinking || ""; });
+    if (res.usage) { usage.in = res.usage.input_tokens || 0; usage.out = res.usage.output_tokens || 0; }
+    if (text && on && on.text) on.text(text);
+  } else throw new Error("Unexpected Anthropic response: " + JSON.stringify(res).slice(0, 200));
+  const raw = blocks.filter(Boolean);
+  const calls = raw.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, name: b.name, args: b.input || {} }));
+  return { text, reasoning, calls, usage, raw };
+}
+
+async function openStream(env, target, body) {
+  if (target.provider === "workers") {
+    if (!env.AI) throw new Error("This Worker needs a Workers AI binding named AI.");
+    try { return await env.AI.run(target.model, body); }
+    catch (e) { const err = new Error("Workers AI: " + String(e && e.message || e).slice(0, 300)); throw err; }
+  }
+  const headers = { "content-type": "application/json", accept: "text/event-stream, application/json" };
+  if (target.provider === "anthropic") { headers["x-api-key"] = target.key; headers["anthropic-version"] = "2023-06-01"; }
+  else if (target.key) headers.authorization = "Bearer " + target.key;
+  if (target.provider === "openrouter") { headers["http-referer"] = "https://novion.currentflo.com"; headers["x-title"] = "Novion"; }
+  const url = safeUrl(target.base + (target.provider === "anthropic" ? "/messages" : "/chat/completions")).toString();
+  const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+  if (!res.ok) {
+    const t = await res.text().catch(() => "");
+    let msg = t; try { const j = JSON.parse(t); msg = (j.error && (j.error.message || j.error)) || j.message || t; } catch {}
+    const e = new Error(PROVIDERS[target.provider].label + " (" + res.status + "): " + String(typeof msg === "string" ? msg : JSON.stringify(msg)).slice(0, 300));
+    e.status = res.status;
+    throw e;
+  }
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("json")) return await res.json();
+  return res.body;
+}
+
+async function consume(res, on) {
+  let text = "", reasoning = "", usage = {};
+  const calls = [];
+  const take = (d) => {
+    if (!d) return;
+    const r = d.reasoning_content || d.reasoning;
+    if (typeof r === "string" && r) { reasoning += r; on && on.reasoning && on.reasoning(r); }
+    if (typeof d.content === "string" && d.content) { text += d.content; on && on.text && on.text(d.content); }
+    if (Array.isArray(d.tool_calls)) for (const tc of d.tool_calls) {
+      const i = typeof tc.index === "number" ? tc.index : calls.length;
+      if (!calls[i]) calls[i] = { id: "", name: "", args: "" };
+      if (tc.id) calls[i].id = tc.id;
+      if (tc.function && tc.function.name) calls[i].name += tc.function.name;
+      if (tc.function && tc.function.arguments != null) calls[i].args += typeof tc.function.arguments === "string" ? tc.function.arguments : JSON.stringify(tc.function.arguments);
+    }
+  };
+  if (res && typeof res.getReader === "function") {
+    const reader = res.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === "[DONE]") continue;
+        let j; try { j = JSON.parse(data); } catch { continue; }
+        if (j.error) { const e = new Error(String(j.error.message || JSON.stringify(j.error)).slice(0, 300)); e.status = j.error.code; throw e; }
+        if (j.usage && (j.usage.completion_tokens || j.usage.prompt_tokens)) usage = j.usage;
+        const ch = j.choices && j.choices[0];
+        if (ch) take(ch.delta || ch.message);
+        else if (typeof j.response === "string") take({ content: j.response });
+      }
+    }
+  } else if (res && res.choices) {
+    take(res.choices[0].message);
+    usage = res.usage || {};
+  } else if (res && typeof res.response === "string") {
+    take({ content: res.response, tool_calls: res.tool_calls });
+  } else {
+    throw new Error("Unexpected model response: " + JSON.stringify(res).slice(0, 200));
+  }
+  const out = calls.filter((c) => c && c.name).map((c, i) => {
+    let args = {};
+    if (c.args) { try { args = JSON.parse(c.args); } catch { args = { _raw: c.args }; } }
+    return { id: c.id || ("call_" + Date.now().toString(36) + i), name: c.name.trim(), args };
+  });
+  return { text: cleanText(text), reasoning, calls: out, usage: { in: usage.prompt_tokens || 0, out: usage.completion_tokens || 0 } };
+}
+
+// Streams one model turn against a resolved target. Retries once without optional fields when a server rejects them.
+export async function chatTurn(env, target, opts, on) {
+  const t0 = Date.now(); let okp = 1;
+  try { return await chatTurnRaw(env, target, opts, on); } catch (e) { okp = 0; throw e; }
+  finally { perfLog(env, "model", String(target.provider) + ":" + String(target.model || ""), Date.now() - t0, okp); }
+}
+async function chatTurnRaw(env, target, opts, on) {
+  if (target.provider === "anthropic") {
+    const ab = anthropicBody(target, opts);
+    let res;
+    try { res = await openStream(env, target, ab); }
+    catch (e) {
+      if (isQuotaError(e) || e.status !== 400) throw e;
+      // Older Claude models: retry without adaptive thinking / effort.
+      delete ab.thinking; delete ab.output_config;
+      res = await openStream(env, target, ab);
+    }
+    return consumeAnthropic(res, on);
+  }
+  const body = { model: target.model, messages: providerMessages(target, opts.messages), max_tokens: opts.max_tokens || 8000, stream: opts.stream !== false };
+  if (target.provider === "workers") delete body.model;
+  const tl = toolsFor(opts.tools);
+  if (tl.length && !opts.noTools) { body.tools = tl; body.tool_choice = "auto"; }
+  if (usesEffort(target)) {
+    const eff = opts.effort || "medium";
+    if (target.provider === "workers" || target.provider === "openrouter") body.reasoning = { effort: eff };
+    else body.reasoning_effort = eff;
+  }
+  let res;
+  try { res = await openStream(env, target, body); }
+  catch (e) {
+    if (isQuotaError(e) || !(e.status === 400 || e.status === 422 || target.provider === "workers")) throw e;
+    // Second try: drop optional fields. If the model garbled a tool call, keep the tools and try again;
+    // only drop tools when the server says it doesn't support them.
+    delete body.reasoning; delete body.reasoning_effort;
+    const em = String(e.message || "");
+    const genFail = /tool_use_failed|failed to call a function|tool choice is none|tool call validation|invalid tool call|parse.{0,20}tool/i.test(em);
+    if (genFail && !body.tools) body.messages = body.messages.concat([{ role: "user", content: "(Answer now in plain text. Tools are not available for this reply, so do not call any.)" }]);
+    else if (!genFail && /tool|function/i.test(em)) { delete body.tools; delete body.tool_choice; }
+    try { res = await openStream(env, target, body); }
+    catch (e2) {
+      if (isQuotaError(e2) || !genFail) throw e2;
+      delete body.tools; delete body.tool_choice;
+      body.messages = body.messages.concat([{ role: "user", content: "(Tools are unavailable for this reply. Answer in plain text with what you know, and say plainly what you couldn't check.)" }]);
+      res = await openStream(env, target, body);
+    }
+  }
+  const r = await consume(res, on);
+  // Some Workers AI models stream nothing useful when tools are attached; retry without streaming.
+  if (!r.text && !r.calls.length && body.stream && target.provider === "workers") {
+    body.stream = false;
+    return consume(await openStream(env, target, body), on);
+  }
+  return r;
+}
+
+// One-shot completion for small jobs (titles, tool drafting, prompt tools). Falls back on quota errors.
+export async function complete(env, userId, system, user, opts) {
+  opts = opts || {};
+  let id = opts.model;
+  if (!id) id = await defaultModelFor(env, userId);
+  const tries = [id].concat(await fallbackChain(env, userId, id));
+  let last;
+  for (const mid of tries) {
+    try {
+      const target = await resolveModel(env, userId, mid);
+      const r = await chatTurn(env, target, { messages: [{ role: "system", content: system }, { role: "user", content: user }], max_tokens: opts.max_tokens || 4000, effort: opts.effort || "low", stream: false });
+      return (r.text || "").trim();
+    } catch (e) { last = e; if (!isQuotaError(e) && !e.setup) throw e; }
+  }
+  throw last;
+}
+
+export async function completeStream(env, userId, system, user, opts, onText) {
+  opts = opts || {};
+  let id = opts.model;
+  if (!id) id = await defaultModelFor(env, userId);
+  const tries = [id].concat(await fallbackChain(env, userId, id));
+  let last;
+  for (const mid of tries) {
+    let sent = false;
+    try {
+      const target = await resolveModel(env, userId, mid);
+      const r = await chatTurn(env, target, { messages: [{ role: "system", content: system }, { role: "user", content: user }], max_tokens: opts.max_tokens || 4000, effort: opts.effort || "low", stream: true }, { text: function (t) { sent = true; onText(t); } });
+      return (r.text || "").trim();
+    } catch (e) { last = e; if (sent || (!isQuotaError(e) && !e.setup)) throw e; }
+  }
+  throw last;
+}
+
+export function firstJson(text) {
+  const s = String(text || "");
+  const a = s.indexOf("{");
+  if (a < 0) return null;
+  let depth = 0, inStr = false, esc = false;
+  for (let i = a; i < s.length; i++) {
+    const c = s[i];
+    if (inStr) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === "\"") inStr = false; continue; }
+    if (c === "\"") inStr = true;
+    else if (c === "{") depth++;
+    else if (c === "}") { depth--; if (depth === 0) { try { return JSON.parse(s.slice(a, i + 1)); } catch { return null; } } }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Discovery + the list shown in the model picker
+// ---------------------------------------------------------------------------------------------
+async function discover(env, provider, base, key) {
+  const cfg = PROVIDERS[provider];
+  const headers = { accept: "application/json" };
+  if (provider === "anthropic") { headers["x-api-key"] = key; headers["anthropic-version"] = "2023-06-01"; }
+  else if (key) headers.authorization = "Bearer " + key;
+  const r = await fetch(safeUrl(base + "/models" + (provider === "anthropic" ? "?limit=100" : "")).toString(), { headers });
+  if (r.status === 401 || r.status === 403) throw new Error("That key was rejected by " + cfg.label + ".");
+  if (!r.ok) {
+    // Some servers do not list models. Accept the key and offer the recommended models instead.
+    if (cfg.recommended && cfg.recommended.length && r.status !== 400) return cfg.recommended.map((id) => ({ id, name: "", tools: true, unverified: true }));
+    throw new Error(cfg.label + " returned HTTP " + r.status + " when listing models.");
+  }
+  const j = await r.json();
+  const list = Array.isArray(j) ? j : (j.data || j.models || []);
+  const out = [];
+  for (const m of list) {
+    let id = String(m.id || m.name || m.model || "").replace(/^models\//, "");
+    if (!id) continue;
+    if (cfg.match && !cfg.match.test(id)) continue;
+    if (cfg.chatOnly && m.type && m.type !== "chat") continue;
+    if (cfg.skip && cfg.skip.test(id)) continue;
+    if (cfg.freeOnly) {
+      const p = m.pricing || {};
+      const free = id === "openrouter/free" || /:free$/.test(id) || (String(p.prompt) === "0" && String(p.completion) === "0");
+      if (!free) continue;
+    }
+    const tools = Array.isArray(m.supported_parameters) ? m.supported_parameters.includes("tools") : true;
+    const nm = m.display_name || m.name;
+    out.push({ id, name: nm && nm !== id ? String(nm).slice(0, 80) : "", tools, ctx: m.context_length || m.context_window || m.max_input_tokens || null });
+  }
+  if (provider === "openrouter" && !out.some((m) => m.id === "openrouter/free")) out.unshift({ id: "openrouter/free", name: "Free router (picks a free model)", tools: true });
+  out.sort((a, b) => a.id.localeCompare(b.id));
+  return out.slice(0, 250);
+}
+
+function defaultPins(provider, models) {
+  const cfg = PROVIDERS[provider];
+  const ids = models.map((m) => m.id);
+  let pins = (cfg.recommended || []).filter((r) => ids.includes(r));
+  if (!pins.length && cfg.recommendedMatch) pins = ids.filter((i) => cfg.recommendedMatch.test(i)).slice(0, 4);
+  if (!pins.length) pins = ids.slice(0, 3);
+  return pins.slice(0, 6);
+}
+
+export async function modelList(env, userId) {
+  const s = await one(env, "SELECT data FROM settings WHERE user_id = ?", userId);
+  const settings = parse(s && s.data, {});
+  const wPins = Array.isArray(settings.workersPinned) ? settings.workersPinned : WORKERS_MODELS.filter((m) => m.pin).map((m) => m.id);
+  const models = WORKERS_MODELS.filter((m) => wPins.includes(m.id)).map((m) => ({ id: m.id, label: m.label, provider: "workers", group: PROVIDERS.workers.label, note: m.note }));
+  const rows = await all(env, "SELECT provider, pinned, models FROM providers WHERE user_id = ?", userId);
+  const byP = new Map(rows.map((r) => [r.provider, r]));
+  for (const key of Object.keys(PROVIDERS).sort((a, b) => PROVIDERS[a].order - PROVIDERS[b].order)) {
+    if (key === "workers") continue;
+    const cfg = PROVIDERS[key];
+    const row = byP.get(key);
+    const connected = (row && (await hasProvider(env, userId, key))) || (cfg.env && env[cfg.env]);
+    if (!connected) continue;
+    const pins = parse(row && row.pinned, null) || (cfg.recommended || []).slice(0, 2);
+    const known = parse(row && row.models, []);
+    for (const p of pins) { const k = known.find((m) => m.id === p); models.push({ id: key + ":" + p, label: (k && k.name) || p, provider: key, group: cfg.label }); }
+  }
+  models.sort((a, b) => PROVIDERS[a.provider].order - PROVIDERS[b.provider].order);
+  return models;
+}
+
+export async function providersView(env, userId) {
+  const rows = await all(env, "SELECT * FROM providers WHERE user_id = ?", userId);
+  const s = await one(env, "SELECT data FROM settings WHERE user_id = ?", userId);
+  const settings = parse(s && s.data, {});
+  const out = [];
+  for (const key of Object.keys(PROVIDERS).sort((a, b) => PROVIDERS[a].order - PROVIDERS[b].order)) {
+    const cfg = PROVIDERS[key];
+    const row = rows.find((r) => r.provider === key);
+    const v = { key, label: cfg.label, free: cfg.free, keyUrl: cfg.keyUrl || null, needsUrl: !!cfg.needsUrl, keyOptional: !!cfg.keyOptional, urlHint: cfg.urlHint || null, help: cfg.help || null, builtin: !!cfg.builtin };
+    if (key === "workers") {
+      const pins = Array.isArray(settings.workersPinned) ? settings.workersPinned : WORKERS_MODELS.filter((m) => m.pin).map((m) => m.id);
+      v.connected = !!env.AI; v.models = WORKERS_MODELS.map((m) => ({ id: m.id, name: m.label, note: m.note })); v.pinned = pins;
+    } else {
+      v.serverKey = !!(cfg.env && env[cfg.env]);
+      v.hasKey = !!(row && row.secret);
+      v.baseUrl = row && row.base_url || "";
+      v.connected = v.serverKey || v.hasKey || (cfg.keyOptional && !!v.baseUrl);
+      v.models = parse(row && row.models, []);
+      v.pinned = parse(row && row.pinned, null) || (cfg.recommended || []).slice(0, 2);
+      v.status = row && row.status || null;
+    }
+    out.push(v);
+  }
+  return out;
+}
+
+export async function saveProvider(env, userId, b) {
+  const key = String(b.provider || "");
+  const cfg = PROVIDERS[key];
+  if (!cfg || cfg.builtin) throw new Error("Unknown provider.");
+  const row = await providerRow(env, userId, key);
+  let secret = row && row.secret;
+  if (typeof b.key === "string" && b.key.trim()) secret = await seal(env, b.key.trim());
+  let baseUrl = row && row.base_url || null;
+  if (cfg.needsUrl && typeof b.base_url === "string") { baseUrl = b.base_url.trim().replace(/\/+$/, ""); safeUrl(baseUrl); }
+  const base = baseFor(cfg, { base_url: baseUrl });
+  if (!base) throw new Error("Add the server URL.");
+  const plainKey = secret ? await unseal(env, secret) : (cfg.env ? env[cfg.env] : null);
+  if (!plainKey && !cfg.keyOptional) throw new Error("Paste your " + cfg.label + " key.");
+  const models = await discover(env, key, base, plainKey);
+  if (!models.length) throw new Error(cfg.label + " returned no usable chat models for this key.");
+  const prevPins = parse(row && row.pinned, null);
+  const pins = (prevPins && prevPins.filter((p) => models.some((m) => m.id === p))) || [];
+  const pinned = pins.length ? pins : defaultPins(key, models);
+  await run(env, "INSERT INTO providers (user_id, provider, secret, base_url, models, pinned, status, updated) VALUES (?, ?, ?, ?, ?, ?, 'ok', ?) ON CONFLICT(user_id, provider) DO UPDATE SET secret = excluded.secret, base_url = excluded.base_url, models = excluded.models, pinned = excluded.pinned, status = 'ok', updated = excluded.updated",
+    userId, key, secret || null, baseUrl, JSON.stringify(models), JSON.stringify(pinned), now());
+  let madeDefault = false;
+  if (key === "anthropic") {
+    const s = await one(env, "SELECT data FROM settings WHERE user_id = ?", userId);
+    const d = parse(s && s.data, {});
+    if (!d.model || d.model.startsWith("@cf/")) {
+      d.model = "anthropic:" + (pinned.includes("claude-sonnet-5-5") ? "claude-sonnet-5-5" : pinned[0]);
+      await run(env, "INSERT INTO settings (user_id, data) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET data = excluded.data", userId, JSON.stringify(d));
+      madeDefault = d.model;
+    }
+  }
+  return { models: models.length, pinned, madeDefault };
+}
+
+export async function pinModels(env, userId, provider, ids) {
+  ids = (Array.isArray(ids) ? ids : []).map(String).slice(0, 30);
+  if (provider === "workers") {
+    const s = await one(env, "SELECT data FROM settings WHERE user_id = ?", userId);
+    const d = parse(s && s.data, {});
+    d.workersPinned = ids.filter((i) => WORKERS_MODELS.some((m) => m.id === i));
+    await run(env, "INSERT INTO settings (user_id, data) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET data = excluded.data", userId, JSON.stringify(d));
+    return;
+  }
+  const row = await providerRow(env, userId, provider);
+  if (!row) {
+    const cfg = PROVIDERS[provider];
+    if (!cfg || !(cfg.env && env[cfg.env])) throw new Error("Connect this provider first.");
+    await run(env, "INSERT INTO providers (user_id, provider, pinned, updated) VALUES (?, ?, ?, ?)", userId, provider, JSON.stringify(ids), now());
+    return;
+  }
+  await run(env, "UPDATE providers SET pinned = ?, updated = ? WHERE user_id = ? AND provider = ?", JSON.stringify(ids), now(), userId, provider);
+}
+
+export async function removeProvider(env, userId, provider) {
+  await run(env, "DELETE FROM providers WHERE user_id = ? AND provider = ?", userId, provider);
+}
+
+export async function testModel(env, userId, id) {
+  const target = await resolveModel(env, userId, id);
+  const t0 = Date.now();
+  const r = await chatTurn(env, target, { messages: [{ role: "user", content: "Reply with exactly: Novion online" }], max_tokens: 400, effort: "low", stream: false });
+  return { ms: Date.now() - t0, text: clip(r.text || "(empty reply)", 300), label: target.label };
+}

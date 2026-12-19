@@ -1,0 +1,48 @@
+// currentflo-healing: deploy settings read from the live Worker on 2026-12-19. No secrets or variable values are in this file.
+// DO NOT DEPLOY from here yet: the site's static files (ASSETS) can't be downloaded through the Cloudflare API, so ./public
+// is missing. A deploy without it fails on purpose rather than wiping the live site's files.
+{
+  "name": "currentflo-healing",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "base_dir": "src",
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": [
+        "**/*.js"
+      ],
+      "fallthrough": false
+    },
+    {
+      "type": "Text",
+      "globs": [
+        "**/*.txt",
+        "**/*.html",
+        "**/*.css"
+      ],
+      "fallthrough": false
+    }
+  ],
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "healing.currentflo.com",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true
+  },
+  "upload_source_maps": true,
+  "keep_vars": true,
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "./public"
+  }
+}
