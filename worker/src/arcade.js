@@ -8,6 +8,21 @@ import { listed25, ring25, SITE22 } from "./explore.js";
 const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 const safe = (o) => JSON.stringify(o).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 export const isGame27 = (cat) => cat === "games" || cat === "friends";
+
+// Novion 1.2.0 (v35): the Arcade is its own site, no longer a menu inside Novion App.
+// It answers at its own address; the same page still opens at /arcade on the app's address for old links.
+export const ARCADE_HOST35 = "arcade.novion.currentflo.com";
+export const ARCADE_ORIGIN35 = "https://" + ARCADE_HOST35;
+// What a request on the Arcade's address gets: "page" (the Arcade), "" (a game or picture, served as usual),
+// "none" (not offered here), or the address in Novion App to send the visitor to.
+export function arcadeHost35(path, search) {
+  const q = new URLSearchParams(search || "");
+  if (path === "/" || path === "/index.html" || path === "/arcade" || path === "/arcade/") return (path === "/" && (q.has("prompt") || q.has("remix") || q.has("app"))) ? SITE22 + "/" + (search || "") : "page";
+  if (/^\/(p|a)\/[^/]/.test(path)) return "";
+  if (/^\/(favicon\.ico|robots\.txt|healthz|og(-v\d|-image)?\.png|icon[\w.-]*\.png|apple-touch-icon[\w.-]*\.png)$/.test(path)) return "";
+  if (path.startsWith("/api/") || path.startsWith("/internal/") || path.startsWith("/hook/") || path.startsWith("/v1") || path === "/sw.js" || path === "/manifest.webmanifest") return "none";
+  return SITE22 + path + (search || "");
+}
 let memo = { at: 0, by: new Map() };
 
 async function games(env) {
@@ -161,11 +176,11 @@ const card = (g) => "<a class=\"c\" href=\"/a/" + g.s + "\" data-s=\"" + g.s + "
 const PLAY = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 0h6v3h4v3h4v3h4v6h-4v3h-4v3H9v3H3z\"/></svg>";
 
 export async function arcadePage(env, url) {
-  const G = (await games(env)).slice(0, 240), em = url.searchParams.get("embed") === "1", top = G[0];
+  const G = (await games(env)).slice(0, 240), em = url.searchParams.get("embed") === "1", top = G[0], home35 = url.hostname === ARCADE_HOST35 ? ARCADE_ORIGIN35 + "/" : SITE22 + "/arcade";
   const title = "Novion Arcade: play games people made, or make your own", desc = "Free browser games made by describing them to Novion. Play one on your phone or computer, send it to a friend, or make your own.";
-  const html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>" + title + "</title><meta name=\"description\" content=\"" + desc + "\"><link rel=\"canonical\" href=\"" + SITE22 + "/arcade\">" + (em ? "<meta name=\"robots\" content=\"noindex\">" : "") +
-    "<meta property=\"og:type\" content=\"website\"><meta property=\"og:site_name\" content=\"Novion\"><meta property=\"og:title\" content=\"" + title + "\"><meta property=\"og:description\" content=\"" + desc + "\"><meta property=\"og:url\" content=\"" + SITE22 + "/arcade\"><meta property=\"og:image\" content=\"" + SITE22 + esc(top && top.img ? top.img : "/og-v4.png") + "\"><meta name=\"twitter:card\" content=\"summary_large_image\"><meta name=\"theme-color\" content=\"#0c0a2a\"><link rel=\"icon\" href=\"/icon-192.png\"><link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin><link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap\">" +
-    "<script type=\"application/ld+json\">" + safe({ "@context": "https://schema.org", "@type": "CollectionPage", name: "Novion Arcade", url: SITE22 + "/arcade", mainEntity: { "@type": "ItemList", itemListElement: G.slice(0, 30).map((g, i) => ({ "@type": "ListItem", position: i + 1, url: SITE22 + "/a/" + g.s, name: g.n })) } }) + "</script><style>" + CSS + "</style></head><body" + (em ? " class=\"em\"" : "") + "><div id=\"main\">" +
+  const html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>" + title + "</title><meta name=\"description\" content=\"" + desc + "\"><link rel=\"canonical\" href=\"" + home35 + "\">" + (em ? "<meta name=\"robots\" content=\"noindex\">" : "") +
+    "<meta property=\"og:type\" content=\"website\"><meta property=\"og:site_name\" content=\"Novion\"><meta property=\"og:title\" content=\"" + title + "\"><meta property=\"og:description\" content=\"" + desc + "\"><meta property=\"og:url\" content=\"" + home35 + "\"><meta property=\"og:image\" content=\"" + SITE22 + esc(top && top.img ? top.img : "/og-v4.png") + "\"><meta name=\"twitter:card\" content=\"summary_large_image\"><meta name=\"theme-color\" content=\"#0c0a2a\"><link rel=\"icon\" href=\"/icon-192.png\"><link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin><link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap\">" +
+    "<script type=\"application/ld+json\">" + safe({ "@context": "https://schema.org", "@type": "CollectionPage", name: "Novion Arcade", url: home35, mainEntity: { "@type": "ItemList", itemListElement: G.slice(0, 30).map((g, i) => ({ "@type": "ListItem", position: i + 1, url: SITE22 + "/a/" + g.s, name: g.n })) } }) + "</script><style>" + CSS + "</style></head><body" + (em ? " class=\"em\"" : "") + "><div id=\"main\">" +
     "<div class=\"sc\"><canvas id=\"sky\" aria-hidden=\"true\"></canvas><header class=\"w top\"><a class=\"br\" href=\"/\">" + ring25 + "Novion</a><nav><a href=\"/explore\">Explore</a><a href=\"/community\">Community</a></nav></header>" +
     "<div class=\"w hd\"><h1><span>Novion </span><span>Arcade</span></h1><div class=\"sw\" id=\"sw\" role=\"tablist\" aria-orientation=\"vertical\" aria-label=\"Arcade menu\"><button role=\"tab\" id=\"t-play\" aria-controls=\"play\" aria-selected=\"true\">Play a game</button><button role=\"tab\" id=\"t-make\" aria-controls=\"make\" aria-selected=\"false\" tabindex=\"-1\">Make a game</button></div></div></div><main class=\"w\">" +
     "<div id=\"play\" role=\"tabpanel\" aria-labelledby=\"t-play\">" +

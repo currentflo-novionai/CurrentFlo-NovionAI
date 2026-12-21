@@ -34,5 +34,23 @@
   "migrations": [{ "tag": "v1-devices", "new_sqlite_classes": ["DeviceHub"] }],
   "workflows": [{ "name": "novion-agent", "binding": "AGENT_WF", "class_name": "AgentWorkflow" }],
   "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["help@novionai.currentflo.com"] }],
-  "vectorize": [{ "binding": "LIB", "index_name": "novion-library" }]
+  "vectorize": [{ "binding": "LIB", "index_name": "novion-library" }],
+  // Preview: every branch deploys here first (next.novionai.currentflo.com). Its own empty database, its own random
+  // secrets, no crons and no background workflow, so testing never touches real users or real data.
+  "env": {
+    "next": {
+      "name": "novion-app-next",
+      "routes": [{ "pattern": "next.novionai.currentflo.com", "custom_domain": true }],
+      "triggers": { "crons": [] },
+      "workflows": [],
+      "vars": { "DEFAULT_TZ": "America/Los_Angeles", "NOVION_ENV": "next" },
+      "ai": { "binding": "AI" },
+      "browser": { "binding": "BROWSER" },
+      "d1_databases": [{ "binding": "DB", "database_name": "novion-next", "database_id": "1f92eb15-1a07-4341-ade4-bda2ae4788e1" }],
+      "durable_objects": { "bindings": [{ "name": "DEVICE_HUB", "class_name": "DeviceHub" }] },
+      "migrations": [{ "tag": "v1-devices", "new_sqlite_classes": ["DeviceHub"] }],
+      "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["help@novionai.currentflo.com"] }],
+      "vectorize": [{ "binding": "LIB", "index_name": "novion-library" }]
+    }
+  }
 }

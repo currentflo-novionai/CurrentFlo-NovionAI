@@ -58,12 +58,12 @@ ok("reasoning: live 'Thinking…' line with the newest thought, then 'Thought fo
 
 // ---- C. No Bots, Tasks or Autopilot anywhere; the picker is in the chat box, once, and remembers the level.
 const nav = await page.locator(".side .navitem, #side .navitem, .navitem").evaluateAll((els) => els.map((e) => e.textContent.trim()));
-assert.ok(nav.includes("Code") && nav.includes("Arcade") && nav.includes("Pipelines"), nav.join(","));
+assert.ok(nav.includes("Code") && nav.includes("Pipelines") && !nav.includes("Arcade"), nav.join(","));
 assert.ok(!nav.some((t) => /^(Bots|Autopilot|Tasks)/.test(t)), nav.join(","));
 assert.equal(await pill(page, ".composer").count(), 1); assert.equal((await pill(page, ".composer").textContent()).trim(), "High");
 const box = await pill(page, ".composer").boundingBox(), sb = await page.locator(".composer .send").boundingBox();
 assert.ok(box.x + box.width <= sb.x + 2 && Math.abs((box.y + box.height / 2) - (sb.y + sb.height / 2)) < 8, "the picker sits just left of Send");
-ok("menus: Code, Arcade, Pipelines; no Bots, Tasks or Autopilot; picker next to Send");
+ok("menus: Code, Pipelines; no Arcade (its own site since 1.2.0), Bots, Tasks or Autopilot; picker next to Send");
 
 // ---- D. Low: instant answer on the light model; the level is saved for the account and survives a reload.
 await pick(page, ".composer", "Low");
@@ -125,7 +125,7 @@ await page.screenshot({ path: O + "h1-phone-frontdoor.png" });
 await page.locator(".fd-in").fill("Hello from a phone"); await page.locator(".fd-go").click();
 await page.waitForSelector(".msg.ai"); await idle(page);
 const tabs = await page.locator(".tabbar button").evaluateAll((els) => els.map((e) => e.textContent.trim()));
-assert.ok(tabs.includes("Chat") && tabs.includes("Arcade"), tabs.join(",")); assert.ok(!tabs.some((t) => /Bots|Tasks|Autopilot/.test(t)), tabs.join(","));
+assert.ok(tabs.includes("Chat") && !tabs.includes("Arcade"), tabs.join(",")); assert.ok(!tabs.some((t) => /Bots|Tasks|Autopilot/.test(t)), tabs.join(","));
 const row = await page.locator(".composer .row").boundingBox(), pb = await pill(page, ".composer").boundingBox(), s2 = await page.locator(".composer .send").boundingBox();
 assert.ok(pb.x >= row.x && s2.x + s2.width <= 390 && pb.x + pb.width <= s2.x + 2, JSON.stringify({ row, pb, s2 }));
 await pill(page, ".composer").click(); await page.waitForSelector(".menu");

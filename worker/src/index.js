@@ -43,7 +43,7 @@ import { automationRoutes, runDue } from "./automations.js";
 import { publishRoutes, publicPage, namedPage, publicExamples, remixRoute } from "./publish.js";
 import { appExtra, explorePage, exploreMap, exploreAdmin } from "./explore.js";
 import { communityRoutes } from "./community.js";
-import { arcadePage, arcadeMine } from "./arcade.js";
+import { arcadePage, arcadeMine, ARCADE_HOST35, arcadeHost35 } from "./arcade.js";
 import { kitRoute, appsRoutes, KIT_APP } from "./appkit.js";
 import { BUILTINS } from "./builtins.js";
 import { modelList, providersView, saveProvider, pinModels, removeProvider, testModel, defaultModelFor, complete, firstJson } from "./llm.js";
@@ -433,6 +433,8 @@ export default {
     const url = new URL(req.url);
     const path = url.pathname;
     try {
+      // v35 (1.2.0): the Arcade has its own address. There it serves the Arcade and its games; everything else belongs to Novion App.
+      if (url.hostname === ARCADE_HOST35) { const to35 = arcadeHost35(path, url.search); if (to35 === "page") { await ensureSchema(env); return await arcadePage(env, url); } if (to35 === "none") return json({ error: "Not found." }, 404); if (to35) return Response.redirect(to35, 302); }
       if (path.startsWith("/internal/mesh/")) return await meshRelay(env, req, url);
       if (path === "/internal/hub-keys" && req.method === "POST") return await hubKeysExport(env, req);
       if (path === "/internal/app-import" && req.method === "POST") return await appKeysImport(env, req);
